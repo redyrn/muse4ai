@@ -17,6 +17,7 @@ import { installSkill, SkillInstallError, skillTargetInfo } from "./skillInstall
 import { UpdateError, type Updater } from "./updater";
 import { StaffIpc } from "./employee/ipc";
 import type { Staff } from "./employee/wire";
+import type { GroupService } from "./groups";
 
 // Command dispatcher: schema-validated input → coordinator/services (AC-SEC-02). Unknown commands are rejected.
 
@@ -79,6 +80,8 @@ export class IpcDispatcher {
       updater?: Updater;
       /** Build 4.0 — employees and their tasks (the same services the agent API uses). */
       staff?: Staff | null;
+      /** Grup Chat Fase 1. */
+      groups?: GroupService | null;
     },
   ) {
     this.staffIpc = opts.staff ? new StaffIpc(opts.staff, sh) : null;
@@ -149,6 +152,18 @@ export class IpcDispatcher {
     const c = this.coord;
     const s = this.svc;
     const a = i as unknown as Record<string, unknown> & { id: string; jobId: string; assetId: string };
+    if (name.startsWith("group.")) {
+      const g = this.opts.groups;
+      if (!g) throw new CommandError("Grup belum siap", "unavailable");
+      switch (name) {
+        case "group.list": return g.list();
+        case "group.detail": return g.detail(a.id);
+        case "group.create": return g.create(a as never);
+        case "group.addMembers": return g.addMembers(a.id, (a as { employeeIds?: unknown }).employeeIds);
+        case "group.send": return g.send(a.id, (a as { text?: unknown }).text, (a as { clientRequestId?: unknown }).clientRequestId);
+        case "group.cancelTask": return g.cancelTask(String((a as { groupTaskId?: unknown }).groupTaskId ?? ""));
+      }
+    }
     if (StaffIpc.handles(name)) {
       if (!this.staffIpc) throw new CommandError("Nhân viên chưa sẵn sàng", "unavailable");
       return this.staffIpc.run(name, a);
@@ -161,6 +176,7 @@ export class IpcDispatcher {
           ...(this.opts.updater ? { update: this.opts.updater.status() } : {}),
           // Read after the coordinator's part, so its `rev` is never older than an employee in the list.
           employees: this.opts.staff?.employees.list() ?? [],
+          groups: this.opts.groups?.list() ?? [],
         };
       case "app.ping":
         return { t: Date.now() };

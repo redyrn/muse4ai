@@ -237,7 +237,8 @@ export type JobRow = Job & JobExtra;
 export class Repo {
   private rev = 0;
   constructor(public db: Database) {
-    for (const t of ["accounts", "proxies", "batches", "jobs", "assets", "extend_chains", "employees", "employee_swaps", "employee_tasks"]) {
+    for (const t of ["accounts", "proxies", "batches", "jobs", "assets", "extend_chains", "employees", "employee_swaps", "employee_tasks", "chat_groups", "chat_group_tasks"]) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t)) continue;
       const r = db.prepare(`SELECT MAX(rev) m FROM ${t}`).get() as { m: number | null };
       this.rev = Math.max(this.rev, r.m ?? 0);
     }

@@ -4,6 +4,8 @@ import type { Catalog } from "../index";
 // Keys are the exact Vietnamese source texts (with {placeholders}); `{n|one|other}` picks the English plural.
 
 export default {
+  "Grup": "Groups",
+  "Grup@@nav": "Groups",
   // Loanwords identical in Vietnamese/English; entries exist so zh can translate them.
   "Studio": "Studio",
   "Proxy": "Proxy",

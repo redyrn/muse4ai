@@ -6,7 +6,7 @@ import path from "node:path";
 export type SqliteModule = typeof import("node:sqlite");
 export type Database = import("node:sqlite").DatabaseSync;
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** WAL + synchronous=NORMAL: a committed write survives the app process being killed (AC-JOB-04). */
 export const CONNECTION_PRAGMAS = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;";
@@ -272,6 +272,35 @@ CREATE TABLE IF NOT EXISTS operator_devices(
   app_version TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'operator', created_at INTEGER NOT NULL,
   last_seen_at INTEGER, revoked_at INTEGER);
 CREATE INDEX IF NOT EXISTS operator_devices_client ON operator_devices(client_id);
+`,
+  // Grup Chat Fase 1: persistent local groups/timeline; each group task links to one existing employee task.
+  11: `
+CREATE TABLE IF NOT EXISTS chat_groups(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_group_members(
+  group_id TEXT NOT NULL, employee_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
+  joined_at INTEGER NOT NULL, PRIMARY KEY(group_id, employee_id));
+CREATE INDEX IF NOT EXISTS chat_group_members_employee ON chat_group_members(employee_id);
+CREATE TABLE IF NOT EXISTS chat_group_messages(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, kind TEXT NOT NULL,
+  sender_employee_id TEXT, sender_name TEXT NOT NULL, body TEXT NOT NULL,
+  group_task_id TEXT, client_request_id TEXT UNIQUE, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_group_messages_group ON chat_group_messages(group_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_group_messages_task_result
+  ON chat_group_messages(group_task_id, kind) WHERE group_task_id IS NOT NULL AND kind IN ('employee','task');
+CREATE TABLE IF NOT EXISTS chat_group_tasks(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, message_id TEXT NOT NULL,
+  employee_id TEXT NOT NULL, employee_name TEXT NOT NULL, employee_handle TEXT NOT NULL,
+  employee_task_seq INTEGER UNIQUE, employee_task_code TEXT,
+  title TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL,
+  result_text TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL,
+  parent_group_task_id TEXT, root_group_task_id TEXT, handoff_depth INTEGER NOT NULL DEFAULT 0,
+  handoff_from_employee_id TEXT, handoff_from_name TEXT, handoff_key TEXT UNIQUE,
+  priority TEXT NOT NULL DEFAULT 'normal', blocker TEXT, follow_up_owner TEXT);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_group ON chat_group_tasks(group_id, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_parent ON chat_group_tasks(parent_group_task_id);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_employee_task ON chat_group_tasks(employee_task_seq);
 `,
 };
 

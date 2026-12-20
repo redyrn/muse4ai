@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.6",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it, and only accepts the final asset host.",
+      "vi": "Ban fork sua cap nhat: Check now theo redirect GitHub thay vi huy, va chi chap nhan host asset cuoi.",
+      "zh": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it.",
+      "ja": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.5",
   "date": "2026-12-20",
   "bytes": 176173451,

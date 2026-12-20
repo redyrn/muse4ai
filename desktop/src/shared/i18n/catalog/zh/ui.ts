@@ -4,6 +4,8 @@ import type { Catalog } from "../../index";
 // 键是越南语原文（含 {placeholders}）；中文不使用英文复数语法。
 
 export default {
+  "Grup": "群组",
+  "Grup@@nav": "群组",
   // 越南语借用英文词，中文需单独译出。
   "Studio": "工作室",
   "Proxy": "代理",

@@ -246,6 +246,13 @@ export const COMMANDS = {
   "task.rerun": z.object({ code: taskCode }),
   "task.cancel": z.object({ code: taskCode }),
   "task.remove": z.object({ code: taskCode }),
+  // Grup Chat Fase 1 — local persistent groups; tagged members get ordinary employee tasks.
+  "group.list": z.object({}),
+  "group.detail": z.object({ id }),
+  "group.create": z.object({ name: z.string().max(120), description: z.string().max(1000).optional(), employeeIds: z.array(id).max(50).optional() }),
+  "group.addMembers": z.object({ id, employeeIds: z.array(id).min(1).max(50) }),
+  "group.send": z.object({ id, text: z.string().max(32_000), clientRequestId: z.string().min(8).max(100) }),
+  "group.cancelTask": z.object({ groupTaskId: id }),
   "__test.freeze": z.object({ ms: z.number().int().min(1).max(30000) }),
   /**
    * Build 4.0 E2E: the next `times` calls of one command answer late and/or with an error, so the screens' slow and

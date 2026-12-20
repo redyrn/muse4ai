@@ -1,6 +1,7 @@
 import type { SecretStore } from "./platform";
 import type { UpdateStatus } from "./updates";
 import type { EmployeeView } from "./employee/types";
+import type { ChatGroup } from "./groups";
 import type { Locale } from "./i18n";
 // Domain types shared by main, renderer and tests. Source of rules: docs/build-1.0/spec.md (rev 3), docs/build-2.0/spec.md (rev 1).
 import type { AccountExecution, BridgeStatus, ExecMode, ExecPath } from "./execution";
@@ -626,6 +627,8 @@ export interface Snapshot {
   busyConversations?: Record<string, string>;
   /** Build 4.0 — every employee with its derived state (live updates arrive as `employee` events). */
   employees?: EmployeeView[];
+  /** Grup Chat Fase 1 — local groups (live updates arrive as `group` events). */
+  groups?: ChatGroup[];
   rev: number;
 }
 

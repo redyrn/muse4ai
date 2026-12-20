@@ -5,6 +5,10 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.6 — 2026-12-20
+
+- Fork update fix: Check now follows the GitHub release redirect instead of cancelling it, and only accepts the final asset host.
+
 ## 2.1.1-beta.5 — 2026-12-20
 
 - Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.

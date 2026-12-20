@@ -23,6 +23,7 @@ import { Settings } from "./screens/Settings";
 import { Studio } from "./screens/Studio";
 import { Guide } from "./screens/Guide";
 import { Employees } from "./screens/Employees";
+import { Groups } from "./screens/Groups";
 import { BridgeBanner } from "./screens/Execution";
 import { t } from "@shared/i18n";
 
@@ -190,6 +191,9 @@ export function App() {
       break;
     case "employees":
       view = <Employees />;
+      break;
+    case "groups":
+      view = <Groups />;
       break;
     default:
       view = <Studio />;

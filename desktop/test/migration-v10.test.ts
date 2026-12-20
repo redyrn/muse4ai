@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { openDatabase, readSchemaVersion } from "../src/main/db";
+import { openDatabase, readSchemaVersion, SCHEMA_VERSION } from "../src/main/db";
 import { defaultSettings, Repo } from "../src/main/repo";
 import { sqlite } from "./helpers";
 
@@ -27,7 +27,7 @@ describe("store schema 9 → 10 Server Login defaults", () => {
     const { file, backups } = storeAtV9();
     const v10 = openDatabase(sqlite, file, backups);
     expect(v10.migratedFrom).toBe(9);
-    expect(readSchemaVersion(v10.db)).toBe(10);
+    expect(readSchemaVersion(v10.db)).toBe(SCHEMA_VERSION); // v11 Grup Chat migrates on top of the v10 defaults
     expect(new Repo(v10.db).getSettings(defaultSettings("/lib"))).toMatchObject({
       apiEnabled: false,
       apiAccess: "local",
