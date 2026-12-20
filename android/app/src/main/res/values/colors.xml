@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#123B5C</color>
+    <!-- Token Windows Muse4AI: canvas krem + ink -->
+    <color name="ic_launcher_background">#F7F4EE</color>
+    <color name="win_canvas">#F7F4EE</color>
+    <color name="win_ink">#1A1814</color>
 </resources>

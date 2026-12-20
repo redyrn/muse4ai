@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Muse4aiOperator" parent="android:Theme.Material.NoActionBar" />
+    <!-- Windows Muse4AI selalu tema terang krem; Android mengikuti. -->
+    <style name="Theme.Muse4aiOperator" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/win_canvas</item>
+        <item name="android:statusBarColor">@color/win_canvas</item>
+        <item name="android:navigationBarColor">@color/win_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
 </resources>

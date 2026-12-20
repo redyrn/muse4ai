@@ -5,7 +5,7 @@ Jetpack Compose + Material 3, single-activity, UI Bahasa Indonesia,
 bukan WebView.
 
 - `applicationId`: `id.redy.muse4ai.operator`
-- `versionName`: `0.1.0` (versionCode 1)
+- `versionName`: `0.2.0` (versionCode 2)
 - minSdk 29 (Android 10), target/compile SDK 34
 - Target ukuran APK: ≤ 25 MB (dijaga gate di CI)
 
@@ -26,9 +26,11 @@ bukan kunci rilis stabil Redy. Artinya:
 2. Di HP, masukkan alamat server + kode + nama perangkat.
    Contoh alamat Tailscale: `http://100.x.y.z:47821`.
 3. Setujui perangkat di PC; HP polling sampai token diterbitkan.
-4. Beranda menampilkan status server, employee, dan status akun
-   tersanitasi. Tab Task menampilkan daftar/detail task, follow-up,
-   cancel, rerun. Tab Buat Task mengirim task baru.
+4. Tab Karyawan menampilkan status server, tim, dan status akun
+   tersanitasi. Tab Antrean menampilkan daftar/detail tugas, follow-up,
+   cancel, rerun. Tab Studio mengirim tugas baru. UI/UX mengikuti
+   bahasa visual Windows Muse4AI: canvas krem, kartu kaca, tombol pill
+   hitam, status pill, avatar bulat, segmented Tim/Akun, filter Antrean.
 
 Android **tidak** menyimpan password/cookie/token sesi Muse. Login Muse
 tetap hanya di PC.
