@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.5",
+  "date": "2026-12-20",
+  "bytes": 176173451,
+  "sha256": "063C0C96C2F56164492C5C0065B16E642138F5886C2CE64087E41AE8608F6DB3",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.5/Muse4AI-2.1.1-beta.5-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.",
+      "vi": "Ban fork: Server Login, Android Operator va cap nhat trong app truc tiep tu redyrn/muse4ai.",
+      "zh": "Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.",
+      "ja": "Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.4",
   "date": "2026-12-19",
   "bytes": 176172446,

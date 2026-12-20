@@ -5,6 +5,12 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.5 — 2026-12-20
+
+- Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.
+
+Installer `Muse4AI-2.1.1-beta.5-Setup-win-x64.exe` · 176.2 MB · SHA-256 `063C0C96C2F56164492C5C0065B16E642138F5886C2CE64087E41AE8608F6DB3`
+
 ## 2.1.1-beta.4 — 2026-12-19
 
 - Thanks to samniu: an experimental macOS build for Apple silicon (PR #33) — an unsigned zip with an install script — and an opt-in direct connection for an account that should not use a proxy (PR #34). No account goes out without a proxy unless you add that entry in Settings › Proxy and choose it for that account.
