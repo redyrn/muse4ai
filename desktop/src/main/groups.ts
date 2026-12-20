@@ -21,6 +21,10 @@ import {
   type GroupTaskStatus,
   type GroupWorkItem,
 } from "../shared/groups";
+import {
+  isSwarmMode, parseDeclaredSubagents, parseSwarmCommand, SWARM_MODES, swarmHeadInstruction,
+  validateSwarmQuota, type SwarmMode, type SwarmRun, type SwarmState, type SwarmSubagent,
+} from "../shared/swarm";
 import type { EmployeeView, Task } from "../shared/employee/types";
 import type { TaskDetail } from "../shared/employee/views";
 import { CommandError } from "./commandError";
@@ -84,6 +88,18 @@ export class GroupService {
         priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'planned',
         criteria_json TEXT NOT NULL DEFAULT '[]', source_message_id TEXT UNIQUE,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL)`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_swarm_runs(
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, mode TEXT NOT NULL DEFAULT 'aman',
+        goal TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running',
+        per_employee_quota INTEGER NOT NULL DEFAULT 3, total_quota INTEGER NOT NULL DEFAULT 15,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, frozen_at INTEGER)`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_swarm_subagents(
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL, group_id TEXT NOT NULL,
+        owner_employee_id TEXT NOT NULL, owner_name TEXT NOT NULL, name TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT '', allowed_files TEXT NOT NULL DEFAULT '',
+        required_evidence TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'direncanakan',
+        borrowed_from_employee_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+      this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_swarm_subagents_run ON chat_group_swarm_subagents(run_id)");
       this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_artifacts(
         id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
         name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'report', content TEXT NOT NULL,
@@ -171,7 +187,7 @@ export class GroupService {
     const group = this.mustGroup(groupId);
     const members = this.members(groupId);
     const tasks = this.tasks(groupId);
-    return { group, members, messages: this.messages(groupId), tasks, workItems: this.workItems(groupId), artifacts: this.artifacts(groupId), blockers: this.blockers(groupId), summary: summarizeGroup(members, tasks) };
+    return { group, members, messages: this.messages(groupId), tasks, workItems: this.workItems(groupId), artifacts: this.artifacts(groupId), blockers: this.blockers(groupId), summary: summarizeGroup(members, tasks), swarm: this.swarmState(groupId) };
   }
 
   send(groupId: string, text: unknown, clientRequestId?: unknown): GroupDetail {
@@ -184,6 +200,8 @@ export class GroupService {
       if (prior) return this.detail(String(prior.group_id));
     }
     const members = this.members(groupId);
+    const swarmCmd = group.frozenAt ? null : parseSwarmCommand(body);
+    if (swarmCmd) return this.swarm(groupId, swarmCmd.goal, swarmCmd.mode, true, requestId ?? undefined);
     const tagged = group.frozenAt ? [] : parseGroupMentions(body, members);
     const now = this.now();
     const messageId = `gmsg_${randomUUID()}`;
@@ -449,6 +467,10 @@ export class GroupService {
         .run(now, this.repo.nextRev(), groupId);
       this.db.prepare("UPDATE chat_group_work_items SET status='frozen', updated_at=?, rev=? WHERE group_id=? AND status NOT IN ('done','failed')")
         .run(now, this.repo.nextRev(), groupId);
+      try {
+        this.db.prepare("UPDATE chat_group_swarm_runs SET status='frozen', frozen_at=?, updated_at=? WHERE group_id=? AND status='running'").run(now, now, groupId);
+        this.db.prepare("UPDATE chat_group_swarm_subagents SET status='dibekukan', updated_at=? WHERE group_id=? AND status IN ('direncanakan','menunggu_runtime','berjalan','terhambat','menunggu_pemeriksaan')").run(now, groupId);
+      } catch { /* swarm tables appear with ensureHandoffColumns */ }
       this.insertMessage(groupId, "system", null, "Sistem",
         `Grup dibekukan oleh Redy — ${active.length} tugas aktif dihentikan. Tidak ada tugas/handoff baru selama beku.`, null, null, now);
       this.touch(groupId, now);
@@ -464,6 +486,9 @@ export class GroupService {
       this.db.prepare("UPDATE chat_groups SET frozen_at=NULL WHERE id=?").run(groupId);
       this.db.prepare("UPDATE chat_group_work_items SET status='running', updated_at=?, rev=? WHERE group_id=? AND status='frozen'")
         .run(now, this.repo.nextRev(), groupId);
+      try {
+        this.db.prepare("UPDATE chat_group_swarm_runs SET status='running', frozen_at=NULL, updated_at=? WHERE group_id=? AND status='frozen'").run(now, groupId);
+      } catch { /* swarm tables appear with ensureHandoffColumns */ }
       this.insertMessage(groupId, "system", null, "Sistem", "Grup dilanjutkan (resume) — tugas baru diterima lagi; tugas lama yang dibatalkan tidak dihidupkan.", null, null, now);
       this.touch(groupId, now);
     });
@@ -604,6 +629,146 @@ export class GroupService {
       VALUES(?,?,?,?,?,?,?,?,?)`).run(`gart_${randomUUID()}`, groupId, workItemId, String(row.id), name, kind, content, String(row.employee_name), now);
   }
 
+  /**
+   * SWARM Tim Muse fondasi (beta.11): perintah Redy membuat work item + run SWARM +
+   * slot sub-agen terdaftar per kepala swarm + satu tugas kepala untuk tiap employee.
+   * Runtime sub-agen employee belum terbukti — slot berstatus direncanakan/menunggu_runtime,
+   * tidak ada klaim paralel nyata. Dedup/anggaran/Bekukan memakai jalur grup existing.
+   */
+  swarm(groupId: string, text: unknown, modeInput: unknown, confirmLarge = false, clientRequestId?: unknown): GroupDetail {
+    const group = this.mustGroup(groupId);
+    const goal = typeof text === "string" ? text.trim() : "";
+    if (!goal || goal.length > 32000) throw new CommandError("Tujuan SWARM wajib diisi (maksimal 32.000 karakter)", "validation");
+    const mode: SwarmMode = isSwarmMode(modeInput) ? modeInput : "aman";
+    const spec = SWARM_MODES[mode];
+    if (spec.needsConfirm && !confirmLarge) {
+      throw new CommandError("Mode SWARM Besar (8/employee, total 40) hanya dengan konfirmasi eksplisit Redy", "validation");
+    }
+    if (group.frozenAt) throw new CommandError("Grup dibekukan — Resume grup dulu sebelum memerintahkan SWARM", "validation");
+    const members = this.members(groupId);
+    if (!members.length) throw new CommandError("Grup belum punya anggota untuk menjadi kepala swarm", "validation");
+    const requestId = typeof clientRequestId === "string" && clientRequestId ? clientRequestId.slice(0, 100) : null;
+    if (requestId) {
+      const prior = this.db.prepare("SELECT group_id FROM chat_group_messages WHERE client_request_id=?").get(requestId) as Row | undefined;
+      if (prior) return this.detail(String(prior.group_id));
+    }
+    const quota = validateSwarmQuota(members.map(() => spec.perEmployee), mode);
+    if (!quota.ok) throw new CommandError(quota.reason ?? "Kuota SWARM tidak valid", "validation");
+    const now = this.now();
+    const messageId = `gmsg_${randomUUID()}`;
+    const workItemId = `gwork_${randomUUID()}`;
+    const runId = `gswarm_${randomUUID()}`;
+    this.repo.tx(() => {
+      this.insertMessage(groupId, "user", null, "Redy", `SWARM ${mode}: ${goal}`, null, requestId, now, messageId);
+      this.db.prepare(`INSERT INTO chat_group_work_items(id,group_id,title,goal,priority,status,criteria_json,source_message_id,created_at,updated_at,rev)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(workItemId, groupId, `SWARM ${spec.label}: ${groupTaskTitle(goal)}`, goal.slice(0, 2000),
+        parseGroupPriority(goal), "running", JSON.stringify(["patch", "test", "review", "field"]), messageId, now, now, this.repo.nextRev());
+      this.db.prepare(`INSERT INTO chat_group_swarm_runs(id,group_id,work_item_id,mode,goal,status,per_employee_quota,total_quota,created_at,updated_at,frozen_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,NULL)`).run(runId, groupId, workItemId, mode, goal.slice(0, 2000), "running", spec.perEmployee, spec.total, now, now);
+      for (const member of members) {
+        for (let i = 1; i <= spec.perEmployee; i += 1) {
+          this.db.prepare(`INSERT INTO chat_group_swarm_subagents
+            (id,run_id,group_id,owner_employee_id,owner_name,name,purpose,allowed_files,required_evidence,status,borrowed_from_employee_id,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(`gsub_${randomUUID()}`, runId, groupId, member.employeeId, member.employeeName,
+            `${member.employeeName.split(" ")[0]}-S${i}`, "Menunggu pembagian kepala swarm (Otak Bersama: folder SWARM Vault Proyek Redy)",
+            "", "", "direncanakan", null, now, now);
+        }
+      }
+      this.insertMessage(groupId, "system", null, "Sistem",
+        `SWARM Mode ${spec.label} dimulai — ${members.length} kepala swarm, kuota ${spec.perEmployee} sub-agen/employee, total maks ${spec.total}. ` +
+        "Sub-agen terdaftar berstatus Direncanakan/Menunggu runtime: runtime paralel employee belum terbukti, tidak ada klaim paralel nyata. " +
+        "Otak Bersama: folder SWARM di Vault Proyek Redy.", null, null, now);
+      this.touch(groupId, now);
+    });
+    for (const member of members) {
+      this.createGroupTask({
+        groupId, messageId, member, members,
+        instruction: swarmHeadInstruction({ goal, mode, headName: member.employeeName }),
+        requestedBy: "Redy (SWARM)", parent: null, workItemId,
+      });
+    }
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  /** Bekukan SWARM: hentikan semua kepala + sub-agen (perluasan Bekukan Grup). */
+  swarmFreeze(groupId: string): GroupDetail {
+    const detail = this.freeze(groupId);
+    const now = this.now();
+    this.repo.tx(() => {
+      this.insertMessage(groupId, "system", null, "Sistem",
+        "SWARM dibekukan oleh Redy — semua kepala swarm dan sub-agen dihentikan, tidak ada sub-agen/tugas baru sampai Resume.", null, null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId) ?? detail;
+  }
+
+  private swarmState(groupId: string): SwarmState {
+    try {
+      const runRow = this.db.prepare("SELECT * FROM chat_group_swarm_runs WHERE group_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(groupId) as Row | undefined;
+      if (!runRow) return { run: null, subagents: [], runtimeProven: false };
+      const run: SwarmRun = {
+        id: String(runRow.id), groupId, workItemId: S(runRow.work_item_id),
+        mode: (isSwarmMode(runRow.mode) ? runRow.mode : "aman") as SwarmMode,
+        goal: String(runRow.goal ?? ""), status: String(runRow.status) as SwarmRun["status"],
+        perEmployeeQuota: Number(runRow.per_employee_quota ?? 3), totalQuota: Number(runRow.total_quota ?? 15),
+        createdAt: Number(runRow.created_at), updatedAt: Number(runRow.updated_at), frozenAt: N(runRow.frozen_at),
+      };
+      const rows = this.db.prepare("SELECT * FROM chat_group_swarm_subagents WHERE run_id=? ORDER BY owner_name, created_at, rowid").all(run.id) as Row[];
+      const subagents: SwarmSubagent[] = rows.map((r) => ({
+        id: String(r.id), runId: run.id, groupId, ownerEmployeeId: String(r.owner_employee_id),
+        ownerName: String(r.owner_name), name: String(r.name), purpose: String(r.purpose ?? ""),
+        allowedFiles: String(r.allowed_files ?? ""), requiredEvidence: String(r.required_evidence ?? ""),
+        status: String(r.status) as SwarmSubagent["status"], borrowedFromEmployeeId: S(r.borrowed_from_employee_id),
+        createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+      }));
+      return { run, subagents, runtimeProven: false };
+    } catch {
+      return { run: null, subagents: [], runtimeProven: false };
+    }
+  }
+
+  /** Kepala swarm mendaftarkan sub-agen lewat baris SUBAGEN: di balasannya; mengisi slot kuotanya. */
+  private registerDeclaredSubagents(row: Row, resultText: string, now: number): void {
+    const declared = parseDeclaredSubagents(resultText);
+    if (!declared.length || !row.work_item_id) return;
+    const runRow = this.db.prepare("SELECT * FROM chat_group_swarm_runs WHERE work_item_id=? ORDER BY created_at DESC LIMIT 1")
+      .get(String(row.work_item_id)) as Row | undefined;
+    if (!runRow || String(runRow.status) !== "running") return;
+    const mode = (isSwarmMode(runRow.mode) ? runRow.mode : "aman") as SwarmMode;
+    for (const d of declared) {
+      const existing = this.db.prepare(
+        "SELECT id FROM chat_group_swarm_subagents WHERE run_id=? AND owner_employee_id=? AND lower(name)=lower(?) AND status!='dibekukan' LIMIT 1",
+      ).get(String(runRow.id), String(row.employee_id), d.name) as Row | undefined;
+      if (existing) continue;
+      const slot = this.db.prepare(
+        "SELECT id FROM chat_group_swarm_subagents WHERE run_id=? AND owner_employee_id=? AND status='direncanakan' ORDER BY created_at, rowid LIMIT 1",
+      ).get(String(runRow.id), String(row.employee_id)) as Row | undefined;
+      if (slot) {
+        this.db.prepare("UPDATE chat_group_swarm_subagents SET name=?, purpose=?, required_evidence=?, status='menunggu_runtime', updated_at=? WHERE id=?")
+          .run(d.name, d.purpose, d.requiredEvidence, now, String(slot.id));
+        continue;
+      }
+      // Slot sendiri habis: pinjam kuota menganggur kepala lain bila total grup belum lewat.
+      const counts = this.db.prepare(
+        "SELECT owner_employee_id, COUNT(*) c FROM chat_group_swarm_subagents WHERE run_id=? AND status!='dibekukan' GROUP BY owner_employee_id",
+      ).all(String(runRow.id)) as Row[];
+      const allocations = counts.map((c) => Number(c.c));
+      const mine = counts.findIndex((c) => String(c.owner_employee_id) === String(row.employee_id));
+      if (mine >= 0) allocations[mine] += 1; else allocations.push(1);
+      if (!validateSwarmQuota(allocations, mode).ok) continue;
+      const lender = this.db.prepare(
+        "SELECT id, owner_employee_id FROM chat_group_swarm_subagents WHERE run_id=? AND owner_employee_id!=? AND status='direncanakan' ORDER BY created_at, rowid LIMIT 1",
+      ).get(String(runRow.id), String(row.employee_id)) as Row | undefined;
+      if (!lender) continue;
+      this.db.prepare(`UPDATE chat_group_swarm_subagents SET owner_employee_id=?, owner_name=?, name=?, purpose=?,
+        required_evidence=?, status='menunggu_runtime', borrowed_from_employee_id=?, updated_at=? WHERE id=?`)
+        .run(String(row.employee_id), String(row.employee_name), d.name, d.purpose, d.requiredEvidence,
+          String(lender.owner_employee_id), now, String(lender.id));
+    }
+  }
+
   cancelTask(groupTaskId: string): GroupDetail {
     const row = this.db.prepare("SELECT * FROM chat_group_tasks WHERE id=?").get(groupTaskId) as Row | undefined;
     if (!row) throw new CommandError("Tugas grup tidak ditemukan", "not_found");
@@ -679,6 +844,7 @@ export class GroupService {
       }
       if ((status === "done" || status === "blocked" || status === "review") && resultText) {
         this.storeReplyArtifacts(row, resultText, now);
+        this.registerDeclaredSubagents(row, resultText, now);
       }
       this.touch(String(row.group_id), now);
     });

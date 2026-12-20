@@ -1,6 +1,7 @@
 import { ArrowDown, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Send, Square, UserPlus, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { buildMemberInbox, filterMemberInbox, GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupDetail, type GroupTaskStatus, type MemberInboxDirection } from "@shared/groups";
+import { SWARM_MODES, SWARM_SUBAGENT_LABEL, type SwarmMode } from "@shared/swarm";
 import type { StatusTone } from "@shared/accountMachine";
 import { EmployeeAvatar } from "../components/EmployeeBits";
 import { Button, Empty, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
@@ -38,10 +39,11 @@ const DRAWER_FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 type ViewportMode = "wide" | "mid" | "narrow";
-type InspectorTab = "ringkasan" | "tugas" | "kendala" | "bukti" | "anggota" | "aturan";
+type InspectorTab = "ringkasan" | "swarm" | "tugas" | "kendala" | "bukti" | "anggota" | "aturan";
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
   { id: "ringkasan", label: "Ringkasan" },
+  { id: "swarm", label: "SWARM" },
   { id: "tugas", label: "Tugas" },
   { id: "kendala", label: "Kendala" },
   { id: "bukti", label: "Bukti" },
@@ -106,6 +108,9 @@ export function Groups() {
   const [inboxSender, setInboxSender] = useState("all");
   const [inboxDirection, setInboxDirection] = useState<"all" | MemberInboxDirection>("all");
   const [inboxQuery, setInboxQuery] = useState("");
+  // Beta.11 SWARM fondasi: mode + tujuan perintah SWARM dari panel.
+  const [swarmMode, setSwarmMode] = useState<SwarmMode>("aman");
+  const [swarmGoal, setSwarmGoal] = useState("");
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -548,7 +553,7 @@ export function Groups() {
           <X className="size-4" aria-hidden />
         </IconButton>
       </div>
-      <div role="tablist" aria-label="Isi panel grup" className="mx-3 mt-2 flex rounded-full bg-ink/5 p-1">
+      <div role="tablist" aria-label="Isi panel grup" className="grup-chip-row mx-3 mt-2 flex overflow-x-auto rounded-full bg-ink/5 p-1">
         {INSPECTOR_TABS.map((t, i) => (
           <button
             key={t.id}
@@ -562,7 +567,7 @@ export function Groups() {
             onClick={() => setTab(t.id)}
             onKeyDown={(e) => onTabKeyDown(e, i)}
             className={cx(
-              "flex-1 rounded-full px-1 py-1.5 text-sm",
+              "shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-sm",
               tab === t.id ? "bg-surface font-semibold text-ink shadow-sm" : "font-medium text-ink-2 hover:text-ink",
             )}
           >
@@ -610,6 +615,90 @@ export function Groups() {
               </ul>
             </>
           ) : <p className="mt-2 text-sm text-ink-2">Pilih grup untuk melihat ringkasan.</p>}
+        </>
+      ))}
+
+
+      {tabPanel("swarm", (
+        <>
+          <h3 className="text-base font-semibold text-ink">Papan SWARM</h3>
+          <p className="mt-1 text-xs text-ink-2">
+            Lima employee = kepala swarm, sub-agen terdaftar per kepala, Otak Bersama folder SWARM Vault Proyek Redy.
+            Runtime paralel employee <strong>belum terbukti</strong> — status Menunggu runtime, bukan klaim paralel nyata.
+          </p>
+          <div className="mt-3 flex gap-1.5" role="group" aria-label="Mode SWARM">
+            {(Object.keys(SWARM_MODES) as SwarmMode[]).map((m) => (
+              <button key={m} type="button" aria-pressed={swarmMode === m} onClick={() => setSwarmMode(m)}
+                className={cx("flex-1 rounded-full px-2 py-1.5 text-xs font-medium", swarmMode === m ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink")}>
+                {SWARM_MODES[m].label} {SWARM_MODES[m].perEmployee}·{SWARM_MODES[m].total}
+              </button>
+            ))}
+          </div>
+          <textarea value={swarmGoal} onChange={(e) => setSwarmGoal(e.target.value)} rows={3}
+            placeholder="Tujuan SWARM dari Redy…" aria-label="Tujuan SWARM"
+            className="mt-2 w-full resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
+          <div className="mt-2 flex gap-2">
+            <Button size="sm" variant="primary" disabled={!detail || !swarmGoal.trim() || !!detail.group.frozenAt} onClick={() => {
+              if (!detail) return;
+              if (swarmMode === "besar" && !window.confirm("Mode SWARM Besar: 8 sub-agen/employee, total maks 40. Hanya atas perintah eksplisit Redy. Lanjutkan?")) return;
+              void call<GroupDetail>("group.swarm", { id: detail.group.id, text: swarmGoal.trim(), mode: swarmMode, confirmLarge: swarmMode === "besar", clientRequestId: requestId() })
+                .then((d) => { setDetail(d); setSwarmGoal(""); }).catch(() => undefined);
+            }}>Mulai SWARM</Button>
+            <Button size="sm" disabled={!detail?.swarm?.run || detail.swarm.run.status !== "running"} onClick={() => {
+              if (!detail) return;
+              if (window.confirm("Bekukan SWARM? Semua kepala swarm dan sub-agen dihentikan.")) {
+                void call<GroupDetail>("group.swarmFreeze", { id: detail.group.id }).then(setDetail).catch(() => undefined);
+              }
+            }}>Bekukan SWARM</Button>
+          </div>
+          {detail?.swarm?.run ? (
+            <>
+              <p className="mt-3 text-xs text-ink-2">
+                Run Mode {SWARM_MODES[detail.swarm.run.mode].label} · {detail.swarm.run.status} · kuota {detail.swarm.run.perEmployeeQuota}/kepala, total maks {detail.swarm.run.totalQuota}
+                {" "}· terdaftar {detail.swarm.subagents.length} sub-agen
+              </p>
+              <p className="mt-1 break-words text-sm text-ink">{detail.swarm.run.goal}</p>
+              <ul className="mt-3 flex flex-col gap-2.5">
+                {detail.members.map((m) => {
+                  const subs = detail.swarm!.subagents.filter((x) => x.ownerEmployeeId === m.employeeId);
+                  const headTasks = detail.tasks.filter((t) => t.employeeId === m.employeeId && t.workItemId === detail.swarm!.run!.workItemId);
+                  const headBlockers = (detail.blockers ?? []).filter((b) => !b.resolvedAt && headTasks.some((t) => t.id === b.groupTaskId));
+                  const headArtifacts = (detail.artifacts ?? []).filter((a) => a.workItemId === detail.swarm!.run!.workItemId && headTasks.some((t) => t.id === a.groupTaskId));
+                  return (
+                    <li key={m.employeeId} className="rounded-[14px] bg-surface p-3 shadow-sm">
+                      <div className="flex items-center gap-2">
+                        <EmployeeAvatar avatar={m.avatar} size={24} />
+                        <span className="text-sm font-semibold text-ink">{shortMemberName(m)}</span>
+                        <Pill tone="accent">Kepala swarm</Pill>
+                        <span className="ml-auto text-xs text-ink-2">{subs.length}/{detail.swarm!.run!.perEmployeeQuota} sub-agen</span>
+                      </div>
+                      <p className="mt-1 text-xs text-ink-2">
+                        Tugas kepala: {headTasks.length ? headTasks.map((t) => `${t.employeeTaskCode ?? ""} ${GROUP_TASK_LABEL[t.status]}`).join(", ") : "belum ada"}
+                        {" "}· kendala aktif {headBlockers.length} · bukti {headArtifacts.length}
+                      </p>
+                      <ul className="mt-2 flex flex-col gap-1.5">
+                        {subs.map((sub) => (
+                          <li key={sub.id} className="rounded-[10px] bg-ink/5 px-2.5 py-1.5">
+                            <span className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-ink">
+                              {sub.name}
+                              <Pill tone={sub.status === "selesai" ? "ok" : sub.status === "terhambat" || sub.status === "gagal" ? "danger" : sub.status === "dibekukan" ? "neutral" : "attention"}>
+                                {SWARM_SUBAGENT_LABEL[sub.status]}
+                              </Pill>
+                              {sub.borrowedFromEmployeeId && <span className="font-normal text-ink-2">kuota pinjaman</span>}
+                            </span>
+                            <span className="block break-words text-xs text-ink-2">{sub.purpose}{sub.requiredEvidence ? ` · bukti wajib: ${sub.requiredEvidence}` : ""}</span>
+                          </li>
+                        ))}
+                        {subs.length === 0 && <li className="text-xs text-ink-2">Belum ada sub-agen terdaftar.</li>}
+                      </ul>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          ) : (
+            <p className="mt-3 text-sm text-ink-2">Belum ada run SWARM. Pilih mode, tulis tujuan, lalu Mulai SWARM — atau kirim perintah <code>SWARM aman: tujuan</code> di composer.</p>
+          )}
         </>
       ))}
 
@@ -861,6 +950,10 @@ export function Groups() {
                   ) : (
                     <Button size="sm" onClick={() => { if (window.confirm("Bekukan grup? Semua tugas aktif dihentikan dan tidak ada tugas/handoff baru sampai resume.")) void call<GroupDetail>("group.freeze", { id: detail.group.id }).then(setDetail).catch(() => undefined); }}>Bekukan Grup</Button>
                   )}
+                  <Button size="sm" variant={tab === "swarm" && inspectorVisible ? "primary" : "secondary"} aria-label="Buka papan SWARM"
+                    onClick={() => { setTab("swarm"); if (mode === "wide") setInspectorOpen(true); else setInspectorDrawerOpen(true); }}>
+                    SWARM
+                  </Button>
                   <Button
                     ref={inspectorToggleRef}
                     size="sm"

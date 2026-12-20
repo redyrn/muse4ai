@@ -167,6 +167,8 @@ export class IpcDispatcher {
         case "group.addArtifact": return g.addArtifact(a.id, a as never);
         case "group.resolveBlocker": return g.resolveBlocker(String((a as { groupTaskId?: unknown }).groupTaskId ?? ""), (a as { evidence?: unknown }).evidence);
         case "group.completeWorkItem": return g.completeWorkItem(String((a as { workItemId?: unknown }).workItemId ?? ""));
+        case "group.swarm": return g.swarm(a.id, (a as { text?: unknown }).text, (a as { mode?: unknown }).mode, (a as { confirmLarge?: unknown }).confirmLarge === true, (a as { clientRequestId?: unknown }).clientRequestId);
+        case "group.swarmFreeze": return g.swarmFreeze(a.id);
       }
     }
     if (StaffIpc.handles(name)) {

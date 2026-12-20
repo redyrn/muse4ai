@@ -258,6 +258,8 @@ export const COMMANDS = {
   "group.addArtifact": z.object({ id, name: z.string().max(200), kind: z.string().max(40).optional(), content: z.string().max(200_000), workItemId: id.optional(), groupTaskId: id.optional() }),
   "group.resolveBlocker": z.object({ groupTaskId: id, evidence: z.string().max(2000) }),
   "group.completeWorkItem": z.object({ workItemId: id }),
+  "group.swarm": z.object({ id, text: z.string().max(32_000), mode: z.enum(["aman", "normal", "besar"]), confirmLarge: z.boolean().optional(), clientRequestId: z.string().min(8).max(100).optional() }),
+  "group.swarmFreeze": z.object({ id }),
   "__test.freeze": z.object({ ms: z.number().int().min(1).max(30000) }),
   /**
    * Build 4.0 E2E: the next `times` calls of one command answer late and/or with an error, so the screens' slow and

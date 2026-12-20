@@ -1,4 +1,5 @@
 import type { TaskState } from "./employee/tasks";
+import type { SwarmState } from "./swarm";
 
 // Grup Chat Fase 1.5 — pure shared rules/types (no Electron/Node imports).
 
@@ -112,6 +113,7 @@ export interface GroupDetail {
   artifacts: GroupArtifact[];
   blockers: GroupBlocker[];
   summary: GroupSummary;
+  swarm?: SwarmState;
 }
 
 export const MAX_GROUP_HANDOFF_DEPTH = 5;
