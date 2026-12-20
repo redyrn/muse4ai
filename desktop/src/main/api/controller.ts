@@ -17,6 +17,7 @@ import { t } from "../../shared/i18n";
 import type { JobRow, Repo } from "../repo";
 import type { Services } from "../services";
 import { CaddyManager, type CaddyDeps } from "./caddy";
+import { portFree } from "./childProc";
 import { DomainMonitor, makeHttpsProbe, makePublicIpLookup, type DomainMonitorDeps } from "./domainCheck";
 import { McpHandler } from "./mcp";
 import { OAuthHttp } from "./oauth/http";
@@ -348,6 +349,16 @@ export class ApiController {
   private async listen(host: string, port: number): Promise<string | null> {
     this.suggestedPort = null;
     try {
+      // Windows can bind ::/0.0.0.0 beside another program's specific-address listener. Check every
+      // local address first so Server Login reports the conflict instead of silently sharing the port.
+      if (host === "::" || host === "0.0.0.0") {
+        const free = await portFree(port);
+        if (free !== true) {
+          const e = new Error(`port ${port} is not available`) as NodeJS.ErrnoException;
+          e.code = free === "denied" ? "EACCES" : "EADDRINUSE";
+          throw e;
+        }
+      }
       await this.server.listen(host, port);
       this.d.log("info", "api", "listening", { host, port });
       return null;
@@ -708,11 +719,16 @@ export class ApiController {
 /** First port after `from` (up to 50 tries) that this machine lets us open on `host`; null when none is free. */
 export async function findFreePort(host: string, from: number, tries = 50): Promise<number | null> {
   for (let p = from + 1; p <= Math.min(API_PORT_MAX, from + tries); p++) {
-    const free = await new Promise<boolean>((resolve) => {
-      const srv = net.createServer();
-      srv.once("error", () => resolve(false));
-      srv.listen({ host, port: p, exclusive: true }, () => srv.close(() => resolve(true)));
-    });
+    // A LAN suggestion must be free on every local address, not merely bindable as a wildcard beside
+    // a specific-address listener on Windows. Local-only mode only needs its loopback address.
+    const free =
+      host === "::" || host === "0.0.0.0"
+        ? (await portFree(p)) === true
+        : await new Promise<boolean>((resolve) => {
+            const srv = net.createServer();
+            srv.once("error", () => resolve(false));
+            srv.listen({ host, port: p, exclusive: true }, () => srv.close(() => resolve(true)));
+          });
     if (free) return p;
   }
   return null;

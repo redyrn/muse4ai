@@ -2,6 +2,7 @@ import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 
 // Shared plumbing for the helper programs the app runs as hidden children (cloudflared R30, Caddy R35):
 // pinned downloads, hash checks, minimal environment, bounded stop, PID + executable-path ownership.
@@ -37,15 +38,30 @@ export function freePort(): Promise<number> {
  * the right to bind them, so the app cannot tell; the program that will really listen has to try.
  */
 export async function portFree(port: number): Promise<boolean | "denied"> {
-  for (const host of ["0.0.0.0", "::"]) {
+  // Probe specific addresses before wildcards. On Windows a wildcard bind can succeed beside an
+  // existing specific-address listener (for example 127.0.0.1), even with exclusive:true; treating
+  // that as free would split traffic between two programs and hide the port conflict. Interface
+  // addresses catch the same case on a LAN address. Link-local IPv6 needs a scope id to bind, so it
+  // is left to the wildcard probes.
+  const hosts = new Set<string>(["127.0.0.1", "::1"]);
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list ?? []) {
+      const address = a.address.split("%")[0];
+      if (a.family === "IPv6" && address.toLowerCase().startsWith("fe80:")) continue;
+      hosts.add(address);
+    }
+  }
+  hosts.add("0.0.0.0");
+  hosts.add("::");
+  for (const host of hosts) {
     const r = await new Promise<"free" | "busy" | "skip" | "denied">((resolve) => {
       const s = net.createServer();
       s.once("error", (e: NodeJS.ErrnoException) => {
-        if (e.code === "EAFNOSUPPORT" || e.code === "EADDRNOTAVAIL") resolve("skip");
+        if (e.code === "EAFNOSUPPORT" || e.code === "EADDRNOTAVAIL" || e.code === "EINVAL") resolve("skip");
         // Windows answers EACCES for a reserved port range: nothing can listen there, which is "busy" for the caller.
         else resolve(e.code === "EACCES" && process.platform !== "win32" ? "denied" : "busy");
       });
-      s.listen({ host, port, exclusive: true, ipv6Only: host === "::" }, () => s.close(() => resolve("free")));
+      s.listen({ host, port, exclusive: true, ipv6Only: host.includes(":") }, () => s.close(() => resolve("free")));
     });
     if (r === "busy") return false;
     if (r === "denied") return "denied";
