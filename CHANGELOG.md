@@ -5,6 +5,16 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.9 — 2026-12-20
+
+- Grup Chat blueprint: @all calls every member, Bekukan Grup stops all tasks, per-group drafts, deduplication and loop budget, work items with evidence gate, Papan Kendala, artifacts/patch attachments, structured handoff context, and a dominant timeline with inspector tabs.
+
+## 2.1.1-beta.8 — 2026-12-20
+
+- Grup Chat fix: a quoted handoff line in Redy's instruction no longer direct-tags its target, so members no longer work twice.
+
+Installer `Muse4AI-2.1.1-beta.8-Setup-win-x64.exe` · 176.2 MB · SHA-256 `867DC0628AE77F3D5B40D921E8F92473BC786B01AB35181FCDE9EFCE35418F75`
+
 ## 2.1.1-beta.7 — 2026-12-20
 
 - Grup Chat team workspace: tag employees, replies and CLAIM/Bekerja/DONE/Gagal cards return to a persistent timeline, structured handoffs between members, Papan Gotong Royong, and workflow rules.

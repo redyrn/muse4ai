@@ -13,6 +13,7 @@ export interface ChatGroup {
   createdAt: number;
   updatedAt: number;
   rev: number;
+  frozenAt: number | null;
   memberCount: number;
   activeTasks: number;
   lastMessage: string | null;
@@ -60,6 +61,7 @@ export interface GroupTask {
   error: string | null;
   parentGroupTaskId: string | null;
   rootGroupTaskId: string;
+  workItemId: string | null;
   handoffDepth: number;
   handoffFromEmployeeId: string | null;
   handoffFromName: string | null;
@@ -87,11 +89,28 @@ export interface GroupSummary {
   members: GroupMemberStats[];
 }
 
+export type GroupWorkStatus = "planned" | "running" | "blocked" | "review" | "done" | "failed" | "frozen";
+export interface GroupWorkItem {
+  id: string; groupId: string; title: string; goal: string; priority: GroupTaskPriority;
+  status: GroupWorkStatus; criteria: string[]; evidenceKinds: string[];
+  taskCount: number; doneTasks: number; createdAt: number; updatedAt: number;
+}
+export interface GroupArtifact {
+  id: string; groupId: string; workItemId: string | null; groupTaskId: string | null;
+  name: string; kind: string; content: string; createdBy: string; createdAt: number;
+}
+export interface GroupBlocker {
+  groupTaskId: string; workItemId: string | null; employeeName: string; blocker: string;
+  followUpOwner: string | null; createdAt: number; resolvedAt: number | null; evidence: string | null;
+}
 export interface GroupDetail {
   group: ChatGroup;
   members: GroupMember[];
   messages: GroupMessage[];
   tasks: GroupTask[];
+  workItems: GroupWorkItem[];
+  artifacts: GroupArtifact[];
+  blockers: GroupBlocker[];
   summary: GroupSummary;
 }
 
@@ -126,8 +145,9 @@ export function mentionAliases(m: Pick<GroupMember, "employeeName" | "employeeHa
 }
 
 /**
- * Members tagged directly in a user message, in tag order, each once. `@all` is an announcement
- * and deliberately creates no employee task (anti-loop rule from the blueprint).
+ * Members tagged directly in a Redy message, in tag order, each once. `@all` expands to every
+ * group member (F13); combined individual tags deduplicate. Employee replies never use this
+ * parser for mass assignment — their `@all:` handoff stays rejected in parseGroupHandoffs.
  *
  * A structured handoff example (`@handle: tugas`) quoted in the user's instruction is not a
  * direct tag: the employee receiving the direct task creates that handoff from their reply.
@@ -150,7 +170,10 @@ export function parseGroupMentions(text: string, members: readonly GroupMember[]
   const seen = new Set<string>();
   for (const match of directText.matchAll(/(?:^|\s)@([a-zA-Z0-9][a-zA-Z0-9_-]*)/g)) {
     const alias = fold(match[1]).replace(/_/g, "-");
-    if (alias === "all") continue;
+    if (alias === "all") {
+      for (const m of members) if (!seen.has(m.employeeId)) { seen.add(m.employeeId); out.push(m); }
+      continue;
+    }
     const member = byAlias.get(alias) ?? byAlias.get(alias.replace(/-/g, ""));
     if (member && !seen.has(member.employeeId)) {
       seen.add(member.employeeId);
@@ -272,4 +295,27 @@ export function parseGroupWorkflowSignal(text: string): GroupWorkflowSignal {
     if (review) return { status: "review", blocker: review[1].slice(0, 1000) };
   }
   return { status: null, blocker: null };
+}
+
+export const GROUP_WORK_BUDGET = 25;
+export const GROUP_EVIDENCE_KINDS = ["patch", "commit", "test", "screenshot", "review", "field", "report"] as const;
+
+/** Short display name: known team names win, otherwise first word of the employee name. */
+export function shortMemberName(m: Pick<GroupMember, "employeeName" | "employeeHandle">): string {
+  const known = ["Juno", "Baxter", "Pepper", "Merlin", "Pax"].find((n) =>
+    new RegExp(`\\b${n}\\b`, "i").test(`${m.employeeName} ${m.employeeHandle}`));
+  return known ?? (m.employeeName.trim().split(/\s+/)[0] || m.employeeName);
+}
+
+/** Normalized task fingerprint for deduplication (target + purpose). */
+export function groupTaskFingerprint(employeeId: string, instruction: string): string {
+  const purpose = fold(instruction)
+    .replace(/(?:^|\s)@[a-z0-9][a-z0-9_-]*/g, " ")
+    .replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
+  return `${employeeId}\n${purpose}`;
+}
+
+/** Semantic loop phrases that must not keep spawning tasks. */
+export function isGroupLoopPhrase(instruction: string): boolean {
+  return /(minta|kirim|butuh).{0,40}(kontrak|link repo|persetujuan|bukti yang sama)|verifikasi ulang.{0,40}(commit|bukti)/i.test(instruction);
 }

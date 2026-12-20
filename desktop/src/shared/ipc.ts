@@ -253,6 +253,11 @@ export const COMMANDS = {
   "group.addMembers": z.object({ id, employeeIds: z.array(id).min(1).max(50) }),
   "group.send": z.object({ id, text: z.string().max(32_000), clientRequestId: z.string().min(8).max(100) }),
   "group.cancelTask": z.object({ groupTaskId: id }),
+  "group.freeze": z.object({ id }),
+  "group.resume": z.object({ id }),
+  "group.addArtifact": z.object({ id, name: z.string().max(200), kind: z.string().max(40).optional(), content: z.string().max(200_000), workItemId: id.optional(), groupTaskId: id.optional() }),
+  "group.resolveBlocker": z.object({ groupTaskId: id, evidence: z.string().max(2000) }),
+  "group.completeWorkItem": z.object({ workItemId: id }),
   "__test.freeze": z.object({ ms: z.number().int().min(1).max(30000) }),
   /**
    * Build 4.0 E2E: the next `times` calls of one command answer late and/or with an error, so the screens' slow and

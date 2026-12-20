@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   groupStatusFromTask,
+  groupTaskFingerprint,
   groupTaskTitle,
+  GROUP_WORK_BUDGET,
+  isGroupLoopPhrase,
   MAX_GROUP_HANDOFF_DEPTH,
   parseGroupHandoffs,
   parseGroupMentions,
@@ -13,7 +16,10 @@ import {
   type GroupMember,
   type GroupMessage,
   type GroupTask,
+  type GroupArtifact,
+  type GroupBlocker,
   type GroupTaskStatus,
+  type GroupWorkItem,
 } from "../shared/groups";
 import type { EmployeeView, Task } from "../shared/employee/types";
 import type { TaskDetail } from "../shared/employee/views";
@@ -69,6 +75,19 @@ export class GroupService {
       this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS chat_group_tasks_handoff_key ON chat_group_tasks(handoff_key) WHERE handoff_key IS NOT NULL");
       this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_tasks_parent ON chat_group_tasks(parent_group_task_id)");
       this.db.exec("UPDATE chat_group_tasks SET root_group_task_id=id WHERE root_group_task_id IS NULL");
+      const gcols = new Set((this.db.prepare("PRAGMA table_info(chat_groups)").all() as Row[]).map((r) => String(r.name)));
+      if (gcols.size && !gcols.has("frozen_at")) this.db.exec("ALTER TABLE chat_groups ADD COLUMN frozen_at INTEGER");
+      for (const [name, type] of [["work_item_id","TEXT"],["dedup_key","TEXT"],["blocker_resolved_at","INTEGER"],["blocker_evidence","TEXT"]] as [string,string][])
+        if (!cols.has(name)) this.db.exec(`ALTER TABLE chat_group_tasks ADD COLUMN ${name} ${type}`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_work_items(
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '',
+        priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'planned',
+        criteria_json TEXT NOT NULL DEFAULT '[]', source_message_id TEXT UNIQUE,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL)`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_artifacts(
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
+        name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'report', content TEXT NOT NULL,
+        created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
     } catch {
       /* table appears after migration; a fresh service is constructed on the migrated store */
     }
@@ -86,6 +105,7 @@ export class GroupService {
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
       rev: Number(r.rev),
+      frozenAt: N(r.frozen_at),
       memberCount: Number(r.member_count ?? 0),
       activeTasks: Number(r.active_tasks ?? 0),
       lastMessage: S(r.last_message),
@@ -151,11 +171,11 @@ export class GroupService {
     const group = this.mustGroup(groupId);
     const members = this.members(groupId);
     const tasks = this.tasks(groupId);
-    return { group, members, messages: this.messages(groupId), tasks, summary: summarizeGroup(members, tasks) };
+    return { group, members, messages: this.messages(groupId), tasks, workItems: this.workItems(groupId), artifacts: this.artifacts(groupId), blockers: this.blockers(groupId), summary: summarizeGroup(members, tasks) };
   }
 
   send(groupId: string, text: unknown, clientRequestId?: unknown): GroupDetail {
-    this.mustGroup(groupId);
+    const group = this.mustGroup(groupId);
     const body = typeof text === "string" ? text.trim() : "";
     if (!body || body.length > 32000) throw new CommandError("Pesan wajib diisi (maksimal 32.000 karakter)", "validation");
     const requestId = typeof clientRequestId === "string" && clientRequestId ? clientRequestId.slice(0, 100) : null;
@@ -164,11 +184,20 @@ export class GroupService {
       if (prior) return this.detail(String(prior.group_id));
     }
     const members = this.members(groupId);
-    const tagged = parseGroupMentions(body, members);
+    const tagged = group.frozenAt ? [] : parseGroupMentions(body, members);
     const now = this.now();
     const messageId = `gmsg_${randomUUID()}`;
+    let workItemId: string | null = null;
     this.repo.tx(() => {
       this.insertMessage(groupId, "user", null, "Redy", body, null, requestId, now, messageId);
+      if (group.frozenAt) {
+        this.insertMessage(groupId, "system", null, "Sistem", "Grup dibekukan — pesan tercatat sebagai pengumuman, tidak ada tugas baru yang dibuat. Resume grup untuk memberi tugas lagi.", null, null, now);
+      } else if (tagged.length) {
+        workItemId = `gwork_${randomUUID()}`;
+        this.db.prepare(`INSERT INTO chat_group_work_items(id,group_id,title,goal,priority,status,criteria_json,source_message_id,created_at,updated_at,rev)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(workItemId, groupId, groupTaskTitle(body), body.slice(0, 2000), parseGroupPriority(body), "running",
+          JSON.stringify(["patch", "test", "review", "field"]), messageId, now, now, this.repo.nextRev());
+      }
       this.touch(groupId, now);
     });
 
@@ -181,6 +210,7 @@ export class GroupService {
         instruction: body,
         requestedBy: "Redy",
         parent: null,
+        workItemId,
       });
     }
     this.changed(groupId);
@@ -194,6 +224,7 @@ export class GroupService {
     instruction: string;
     requestedBy: string;
     depth: number;
+    workItemId?: string | null;
   }): string {
     const roster = input.members
       .map((m) => `- ${m.employeeName} (@${m.employeeHandle})${m.role || m.description ? ` — ${m.role || m.description}` : ""}`)
@@ -204,6 +235,7 @@ export class GroupService {
       `${input.requestedBy} menugaskan kamu lewat grup gotong royong. Anggota grup:`,
       roster,
       "",
+      ...(input.workItemId ? ["Paket konteks pekerjaan:", this.workContext(input.workItemId), ""] : []),
       "Instruksi:",
       input.instruction,
       "",
@@ -220,7 +252,7 @@ export class GroupService {
       "- Selesaikan dengan DONE dan bukti ringkas (file, test, screenshot, atau hasil nyata). Jangan mengklaim selesai tanpa bukti.",
       "- Balasanmu tampil sebagai pesanmu di timeline grup untuk Redy dan anggota lain.",
       input.depth < MAX_GROUP_HANDOFF_DEPTH
-        ? "- Hanya bila pekerjaan memang perlu dilanjutkan anggota lain, tambahkan baris terstruktur persis `@handle: tugas` (satu baris per handoff, handle harus anggota grup di atas). Sistem akan membuat kartu tugas turunan. Jangan memakai @all untuk menugaskan, jangan menugaskan diri sendiri, dan jangan membuat handoff yang tidak perlu."
+        ? "- Hanya bila pekerjaan memang perlu dilanjutkan anggota lain, tambahkan baris terstruktur persis `@handle: tugas` (satu baris per handoff, handle harus anggota grup di atas). Sistem akan membuat kartu tugas turunan. Jangan memakai @all untuk menugaskan (hanya Redy yang memakai @all), jangan menugaskan diri sendiri, dan jangan membuat handoff yang tidak perlu."
         : "- Batas rantai handoff grup sudah tercapai: selesaikan bagianmu dan laporkan ke grup, jangan membuat handoff baru.",
     ].join("\n");
   }
@@ -234,7 +266,38 @@ export class GroupService {
     requestedBy: string;
     parent: { id: string; rootId: string; depth: number; fromEmployeeId: string; fromName: string } | null;
     handoffKey?: string;
+    workItemId?: string | null;
   }): string {
+    const workItemId = input.workItemId ?? (input.parent
+      ? S((this.db.prepare("SELECT work_item_id FROM chat_group_tasks WHERE id=?").get(input.parent.id) as Row | undefined)?.work_item_id)
+      : null);
+    // Dedup + semantic loop + budget: same target+purpose in 24h, loop phrases, or >budget tasks
+    // per work item never spawn another employee task; the prevention is recorded in timeline.
+    const dedupKey = createHash("sha256").update(groupTaskFingerprint(input.member.employeeId, input.instruction)).digest("hex");
+    const since = this.now() - 24 * 60 * 60 * 1000;
+    const duplicate = this.db.prepare(
+      "SELECT id FROM chat_group_tasks WHERE group_id=? AND dedup_key=? AND created_at>=? AND status NOT IN ('failed','cancelled') LIMIT 1",
+    ).get(input.groupId, dedupKey, since) as Row | undefined;
+    const workCount = workItemId
+      ? Number((this.db.prepare("SELECT COUNT(*) c FROM chat_group_tasks WHERE work_item_id=?").get(workItemId) as Row).c)
+      : 0;
+    const preventReason = duplicate
+      ? "tugas duplikat dicegah (target dan tujuan sama dalam 24 jam)"
+      : workItemId && workCount >= GROUP_WORK_BUDGET
+        ? `anggaran tugas pekerjaan tercapai (${GROUP_WORK_BUDGET}); perlu keputusan Redy/Juno untuk lanjut`
+        : input.parent && isGroupLoopPhrase(input.instruction)
+          ? "loop semantik dicegah (meminta kontrak/bukti yang sama berulang)"
+          : null;
+    if (preventReason) {
+      const at = this.now();
+      this.repo.tx(() => {
+        this.insertMessage(input.groupId, "system", input.member.employeeId, input.member.employeeName,
+          `Duplikat/loop dicegah — ${preventReason}: ${groupTaskTitle(input.instruction)}`, input.parent?.id ?? null,
+          `dedup:${dedupKey}:${Math.floor(at / 60000)}`, at);
+        this.touch(input.groupId, at);
+      });
+      return duplicate ? String(duplicate.id) : (input.parent?.id ?? "");
+    }
     const groupTaskId = `gtask_${randomUUID()}`;
     const title = groupTaskTitle(input.instruction);
     const depth = input.parent ? input.parent.depth + 1 : 0;
@@ -246,6 +309,7 @@ export class GroupService {
       instruction: input.instruction,
       requestedBy: input.requestedBy,
       depth,
+      workItemId,
     });
     try {
       const { task } = this.staff.tasks.assignOnce({
@@ -258,11 +322,11 @@ export class GroupService {
       const at = this.now();
       this.repo.tx(() => {
         this.db.prepare(`INSERT INTO chat_group_tasks
-          (id,group_id,message_id,employee_id,employee_name,employee_handle,employee_task_seq,employee_task_code,title,prompt,status,result_text,error,created_at,updated_at,rev,parent_group_task_id,root_group_task_id,handoff_depth,handoff_from_employee_id,handoff_from_name,handoff_key,priority,blocker,follow_up_owner)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          (id,group_id,message_id,employee_id,employee_name,employee_handle,employee_task_seq,employee_task_code,title,prompt,status,result_text,error,created_at,updated_at,rev,parent_group_task_id,root_group_task_id,handoff_depth,handoff_from_employee_id,handoff_from_name,handoff_key,priority,blocker,follow_up_owner,work_item_id,dedup_key)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(groupTaskId, input.groupId, input.messageId, input.member.employeeId, input.member.employeeName, input.member.employeeHandle,
             task.seq, task.code, title, input.instruction, groupStatusFromTask(task.state), null, task.error, at, at, this.repo.nextRev(),
-            input.parent?.id ?? null, rootId, depth, input.parent?.fromEmployeeId ?? null, input.parent?.fromName ?? null, input.handoffKey ?? null, parseGroupPriority(input.instruction), null, input.member.employeeName);
+            input.parent?.id ?? null, rootId, depth, input.parent?.fromEmployeeId ?? null, input.parent?.fromName ?? null, input.handoffKey ?? null, parseGroupPriority(input.instruction), null, input.member.employeeName, workItemId, dedupKey);
         this.insertMessage(input.groupId, "system", input.member.employeeId, input.member.employeeName,
           input.parent
             ? `HANDOFF ${depth}/${MAX_GROUP_HANDOFF_DEPTH} — ${input.parent.fromName} → ${input.member.employeeName} mengambil tugas ${task.code}: ${title}`
@@ -276,11 +340,11 @@ export class GroupService {
       const error = e instanceof Error ? e.message : "Tugas gagal dibuat";
       this.repo.tx(() => {
         this.db.prepare(`INSERT INTO chat_group_tasks
-          (id,group_id,message_id,employee_id,employee_name,employee_handle,employee_task_seq,employee_task_code,title,prompt,status,result_text,error,created_at,updated_at,rev,parent_group_task_id,root_group_task_id,handoff_depth,handoff_from_employee_id,handoff_from_name,handoff_key,priority,blocker,follow_up_owner)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          (id,group_id,message_id,employee_id,employee_name,employee_handle,employee_task_seq,employee_task_code,title,prompt,status,result_text,error,created_at,updated_at,rev,parent_group_task_id,root_group_task_id,handoff_depth,handoff_from_employee_id,handoff_from_name,handoff_key,priority,blocker,follow_up_owner,work_item_id,dedup_key)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(groupTaskId, input.groupId, input.messageId, input.member.employeeId, input.member.employeeName, input.member.employeeHandle,
             null, null, title, input.instruction, "failed", null, error, at, at, this.repo.nextRev(),
-            input.parent?.id ?? null, rootId, depth, input.parent?.fromEmployeeId ?? null, input.parent?.fromName ?? null, input.handoffKey ?? null, parseGroupPriority(input.instruction), null, input.member.employeeName);
+            input.parent?.id ?? null, rootId, depth, input.parent?.fromEmployeeId ?? null, input.parent?.fromName ?? null, input.handoffKey ?? null, parseGroupPriority(input.instruction), null, input.member.employeeName, workItemId, dedupKey);
         this.insertMessage(input.groupId, "task", input.member.employeeId, input.member.employeeName,
           `Gagal — tugas untuk ${input.member.employeeName} tidak bisa dibuat: ${error}`, groupTaskId,
           input.handoffKey ? `handoff-failed:${input.handoffKey}` : null, at);
@@ -301,6 +365,15 @@ export class GroupService {
     const members = this.members(groupId);
     const parsed = parseGroupHandoffs(resultText, members, String(parentRow.employee_id));
     if (!parsed.accepted.length && !parsed.rejected.length) return;
+    if (this.mustGroup(groupId).frozenAt) {
+      const at = this.now();
+      this.repo.tx(() => {
+        this.insertMessage(groupId, "system", String(parentRow.employee_id), String(parentRow.employee_name),
+          "Grup dibekukan — handoff baru dicegah, tidak ada tugas turunan yang lahir.", parentId, `frozen-handoff:${parentId}`, at);
+        this.touch(groupId, at);
+      });
+      return;
+    }
     const now = this.now();
 
     for (const rejected of parsed.rejected) {
@@ -355,6 +428,180 @@ export class GroupService {
         handoffKey,
       });
     }
+  }
+
+
+  /** F2 Bekukan Grup: cancel every active group task, block new handoffs/tasks until resume. */
+  freeze(groupId: string): GroupDetail {
+    const group = this.mustGroup(groupId);
+    if (group.frozenAt) return this.detail(groupId);
+    const now = this.now();
+    const active = this.db.prepare(
+      "SELECT id, employee_task_code FROM chat_group_tasks WHERE group_id=? AND status IN ('claim','working','blocked','review')",
+    ).all(groupId) as Row[];
+    for (const r of active) {
+      const code = S(r.employee_task_code);
+      if (code) { try { this.staff.tasks.cancel(code); } catch { /* already terminal */ } }
+    }
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_groups SET frozen_at=? WHERE id=?").run(now, groupId);
+      this.db.prepare("UPDATE chat_group_tasks SET status='cancelled', updated_at=?, rev=? WHERE group_id=? AND status IN ('claim','working','blocked','review')")
+        .run(now, this.repo.nextRev(), groupId);
+      this.db.prepare("UPDATE chat_group_work_items SET status='frozen', updated_at=?, rev=? WHERE group_id=? AND status NOT IN ('done','failed')")
+        .run(now, this.repo.nextRev(), groupId);
+      this.insertMessage(groupId, "system", null, "Sistem",
+        `Grup dibekukan oleh Redy — ${active.length} tugas aktif dihentikan. Tidak ada tugas/handoff baru selama beku.`, null, null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  resume(groupId: string): GroupDetail {
+    this.mustGroup(groupId);
+    const now = this.now();
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_groups SET frozen_at=NULL WHERE id=?").run(groupId);
+      this.db.prepare("UPDATE chat_group_work_items SET status='running', updated_at=?, rev=? WHERE group_id=? AND status='frozen'")
+        .run(now, this.repo.nextRev(), groupId);
+      this.insertMessage(groupId, "system", null, "Sistem", "Grup dilanjutkan (resume) — tugas baru diterima lagi; tugas lama yang dibatalkan tidak dihidupkan.", null, null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  /** F4 artefak/patch attachment persisten (teks: patch/diff/log/laporan/tautan). */
+  addArtifact(groupId: string, input: { name?: unknown; kind?: unknown; content?: unknown; workItemId?: unknown; groupTaskId?: unknown; createdBy?: unknown }): GroupDetail {
+    this.mustGroup(groupId);
+    const name = typeof input.name === "string" ? input.name.trim().slice(0, 200) : "";
+    const content = typeof input.content === "string" ? input.content : "";
+    if (!name || !content || content.length > 200_000) throw new CommandError("Artefak wajib punya nama dan isi (maksimal 200.000 karakter)", "validation");
+    if (/(cookie|authorization|api[_-]?key|password|token)\s*[:=]/i.test(content.slice(0, 2000))) {
+      throw new CommandError("Artefak ditolak: terdeteksi pola secret di awal isi", "validation");
+    }
+    const kind = typeof input.kind === "string" && input.kind ? input.kind.slice(0, 40) : "report";
+    const now = this.now();
+    this.repo.tx(() => {
+      this.db.prepare(`INSERT INTO chat_group_artifacts(id,group_id,work_item_id,group_task_id,name,kind,content,created_by,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(`gart_${randomUUID()}`, groupId, S(input.workItemId as string), S(input.groupTaskId as string),
+        name, kind, content, typeof input.createdBy === "string" ? input.createdBy.slice(0, 100) : "Redy", now);
+      this.insertMessage(groupId, "system", null, "Sistem", `Artefak terhubung — [${kind}] ${name}`, S(input.groupTaskId as string), null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  /** F7 kendala selesai hanya dengan bukti. */
+  resolveBlocker(groupTaskId: string, evidence: unknown): GroupDetail {
+    const row = this.db.prepare("SELECT * FROM chat_group_tasks WHERE id=?").get(groupTaskId) as Row | undefined;
+    if (!row) throw new CommandError("Tugas grup tidak ditemukan", "not_found");
+    const text = typeof evidence === "string" ? evidence.trim() : "";
+    if (!text) throw new CommandError("Bukti penyelesaian kendala wajib diisi", "validation");
+    const now = this.now();
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_group_tasks SET blocker_resolved_at=?, blocker_evidence=?, status=CASE WHEN status='blocked' THEN 'review' ELSE status END, updated_at=?, rev=? WHERE id=?")
+        .run(now, text.slice(0, 2000), now, this.repo.nextRev(), groupTaskId);
+      this.insertMessage(String(row.group_id), "system", null, "Sistem", `Kendala teratasi dengan bukti — ${text.slice(0, 300)}`, groupTaskId, null, now);
+      this.touch(String(row.group_id), now);
+    });
+    this.changed(String(row.group_id));
+    return this.detail(String(row.group_id));
+  }
+
+  /** F9 gerbang bukti: pekerjaan Selesai hanya bila semua kriteria punya artefak sejenis. */
+  completeWorkItem(workItemId: string): GroupDetail {
+    const row = this.db.prepare("SELECT * FROM chat_group_work_items WHERE id=?").get(workItemId) as Row | undefined;
+    if (!row) throw new CommandError("Pekerjaan tidak ditemukan", "not_found");
+    const criteria = JSON.parse(String(row.criteria_json || "[]")) as string[];
+    const kinds = new Set((this.db.prepare("SELECT DISTINCT kind FROM chat_group_artifacts WHERE work_item_id=?").all(workItemId) as Row[]).map((r) => String(r.kind)));
+    const missing = criteria.filter((c) => !kinds.has(c));
+    if (missing.length) throw new CommandError(`Pekerjaan belum bisa Selesai — bukti wajib belum terhubung: ${missing.join(", ")}`, "validation");
+    const now = this.now();
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_group_work_items SET status='done', updated_at=?, rev=? WHERE id=?").run(now, this.repo.nextRev(), workItemId);
+      this.insertMessage(String(row.group_id), "system", null, "Sistem", `Pekerjaan SELESAI — ${String(row.title)} (semua bukti wajib terhubung)`, null, null, now);
+      this.touch(String(row.group_id), now);
+    });
+    this.changed(String(row.group_id));
+    return this.detail(String(row.group_id));
+  }
+
+  private workItems(groupId: string): GroupWorkItem[] {
+    const rows = this.db.prepare("SELECT * FROM chat_group_work_items WHERE group_id=? ORDER BY created_at DESC LIMIT 50").all(groupId) as Row[];
+    return rows.map((r) => {
+      const counts = this.db.prepare(
+        "SELECT COUNT(*) total, SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) done FROM chat_group_tasks WHERE work_item_id=?",
+      ).get(String(r.id)) as Row;
+      const kinds = (this.db.prepare("SELECT DISTINCT kind FROM chat_group_artifacts WHERE work_item_id=?").all(String(r.id)) as Row[]).map((x) => String(x.kind));
+      const blocked = Number((this.db.prepare(
+        "SELECT COUNT(*) c FROM chat_group_tasks WHERE work_item_id=? AND status='blocked' AND blocker_resolved_at IS NULL",
+      ).get(String(r.id)) as Row).c);
+      const stored = String(r.status);
+      return {
+        id: String(r.id), groupId, title: String(r.title), goal: String(r.goal ?? ""),
+        priority: (S(r.priority) as GroupWorkItem["priority"]) ?? "normal",
+        status: (stored === "done" || stored === "frozen" || stored === "failed" ? stored : blocked ? "blocked" : "running") as GroupWorkItem["status"],
+        criteria: JSON.parse(String(r.criteria_json || "[]")) as string[],
+        evidenceKinds: kinds,
+        taskCount: Number(counts.total ?? 0), doneTasks: Number(counts.done ?? 0),
+        createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+      };
+    });
+  }
+
+  private artifacts(groupId: string): GroupArtifact[] {
+    const rows = this.db.prepare("SELECT * FROM chat_group_artifacts WHERE group_id=? ORDER BY created_at DESC LIMIT 100").all(groupId) as Row[];
+    return rows.map((r) => ({
+      id: String(r.id), groupId, workItemId: S(r.work_item_id), groupTaskId: S(r.group_task_id),
+      name: String(r.name), kind: String(r.kind), content: String(r.content).slice(0, 4000),
+      createdBy: String(r.created_by), createdAt: Number(r.created_at),
+    }));
+  }
+
+  private blockers(groupId: string): GroupBlocker[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM chat_group_tasks WHERE group_id=? AND blocker IS NOT NULL ORDER BY created_at DESC LIMIT 100",
+    ).all(groupId) as Row[];
+    return rows.map((r) => ({
+      groupTaskId: String(r.id), workItemId: S(r.work_item_id), employeeName: String(r.employee_name),
+      blocker: String(r.blocker), followUpOwner: S(r.follow_up_owner),
+      createdAt: Number(r.created_at), resolvedAt: N(r.blocker_resolved_at), evidence: S(r.blocker_evidence),
+    }));
+  }
+
+  /** F5 paket konteks handoff terstruktur dari kartu pekerjaan. */
+  private workContext(workItemId: string): string {
+    const w = this.db.prepare("SELECT * FROM chat_group_work_items WHERE id=?").get(workItemId) as Row | undefined;
+    if (!w) return "- (pekerjaan tidak ditemukan)";
+    const arts = this.db.prepare("SELECT kind, name FROM chat_group_artifacts WHERE work_item_id=? ORDER BY created_at").all(workItemId) as Row[];
+    const blockers = this.db.prepare(
+      "SELECT blocker, follow_up_owner FROM chat_group_tasks WHERE work_item_id=? AND blocker IS NOT NULL AND blocker_resolved_at IS NULL",
+    ).all(workItemId) as Row[];
+    return [
+      `- Pekerjaan: ${String(w.title)}`,
+      `- Tujuan: ${String(w.goal).slice(0, 500)}`,
+      `- Kriteria bukti selesai: ${(JSON.parse(String(w.criteria_json || "[]")) as string[]).join(", ") || "-"}`,
+      `- Bukti sudah terhubung: ${arts.length ? arts.map((a) => `[${String(a.kind)}] ${String(a.name)}`).join("; ") : "belum ada"}`,
+      `- Kendala aktif: ${blockers.length ? blockers.map((b) => `${String(b.blocker)} (tindak lanjut: ${S(b.follow_up_owner) ?? "-"})`).join("; ") : "tidak ada"}`,
+      "- Kontrak/keputusan yang sudah ada di paket ini berlaku; jangan meminta kontrak/link yang sama berulang.",
+    ].join("\n");
+  }
+
+  /** F4: patch fence / ARTEFAK line in an employee reply becomes a persistent artifact. */
+  private storeReplyArtifacts(row: Row, resultText: string, now: number): void {
+    const groupId = String(row.group_id);
+    const workItemId = S(row.work_item_id);
+    const existing = this.db.prepare("SELECT id FROM chat_group_artifacts WHERE group_task_id=? LIMIT 1").get(String(row.id)) as Row | undefined;
+    if (existing) return;
+    const patch = /```(?:patch|diff)\n([\s\S]*?)```/.exec(resultText);
+    const declared = /^\s*ARTEFAK:\s*([a-z]+)\s*:\s*(.+?)\s*$/im.exec(resultText);
+    const kind = patch ? "patch" : declared ? declared[1].toLowerCase() : "report";
+    const name = patch ? `Patch dari ${String(row.employee_name)}` : declared ? declared[2].slice(0, 200) : `Laporan ${String(row.employee_name)} ${S(row.employee_task_code) ?? ""}`.trim();
+    const content = (patch ? patch[1] : resultText).slice(0, 200_000);
+    this.db.prepare(`INSERT INTO chat_group_artifacts(id,group_id,work_item_id,group_task_id,name,kind,content,created_by,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(`gart_${randomUUID()}`, groupId, workItemId, String(row.id), name, kind, content, String(row.employee_name), now);
   }
 
   cancelTask(groupTaskId: string): GroupDetail {
@@ -429,6 +676,9 @@ export class GroupService {
         this.insertMessage(String(row.group_id), "task", String(row.employee_id), String(row.employee_name),
           `${status === "failed" ? "Gagal" : "Dibatalkan"} — ${task.code}${task.error ? `: ${task.error}` : ""}`,
           groupTaskId, null, now);
+      }
+      if ((status === "done" || status === "blocked" || status === "review") && resultText) {
+        this.storeReplyArtifacts(row, resultText, now);
       }
       this.touch(String(row.group_id), now);
     });
@@ -534,6 +784,7 @@ export class GroupService {
       parentGroupTaskId: S(r.parent_group_task_id),
       rootGroupTaskId: S(r.root_group_task_id) ?? String(r.id),
       handoffDepth: Number(r.handoff_depth ?? 0),
+      workItemId: S(r.work_item_id),
       handoffFromEmployeeId: S(r.handoff_from_employee_id),
       handoffFromName: S(r.handoff_from_name),
       createdAt: Number(r.created_at),

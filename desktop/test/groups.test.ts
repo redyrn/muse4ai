@@ -99,11 +99,11 @@ describe("group mention rules", () => {
     description: e.description, avatar: 0, role: e.description, joinedAt: 1,
   }));
 
-  it("tags by short name, full handle, once each; @all creates no task", () => {
+  it("tags by short name, full handle, once each; @all expands to all members", () => {
     expect(parseGroupMentions("@baxter buat UI, @pepper API, @baxter lagi", members).map((m) => m.employeeName))
       .toEqual(["Baxter", "Pepper"]);
     expect(parseGroupMentions("@full-stack-developer-tim-muse bagi tugas", members).map((m) => m.employeeName)).toEqual(["Juno"]);
-    expect(parseGroupMentions("@all pengumuman saja", members)).toEqual([]);
+    expect(parseGroupMentions("@all kerjakan bersama @baxter", members).map((m) => m.employeeName)).toEqual(["Juno", "Baxter", "Pepper", "Merlin", "Pax"]);
     expect(parseGroupMentions("@tidakada halo", members)).toEqual([]);
   });
 
@@ -178,9 +178,9 @@ describe("GroupService Fase 1", () => {
     expect(replay.tasks).toHaveLength(2);
     expect(h.fake.tasks.size).toBe(2);
 
-    // @all is announcement-only.
+    // @all expands to every member (F13).
     const announced = svc.send(created.group.id, "@all kita mulai ya", "req-0002");
-    expect(announced.tasks).toHaveLength(2);
+    expect(announced.tasks).toHaveLength(7);
 
     // Working -> DONE with the employee answer back in the timeline, exactly once.
     const baxter = h.fake.tasks.get("V-0001")!;
@@ -210,9 +210,9 @@ describe("GroupService Fase 1", () => {
     const svc2 = h.make(reopened.db);
     const after = svc2.detail(created.group.id);
     expect(after.members).toHaveLength(5);
-    expect(after.tasks.map((t) => t.status).sort()).toEqual(["done", "failed"]);
+    expect(after.tasks.map((t) => t.status).sort()).toEqual(["claim", "claim", "claim", "claim", "claim", "done", "failed"]);
     expect(after.messages.length).toBe(failed.messages.length);
-    expect(svc2.list()[0]).toMatchObject({ name: "Tim Muse", memberCount: 5, activeTasks: 0 });
+    expect(svc2.list()[0]).toMatchObject({ name: "Tim Muse", memberCount: 5, activeTasks: 5 });
     reopened.db.close();
   });
 
@@ -354,7 +354,7 @@ describe("GroupService Fase 1", () => {
     h.db.close();
   });
 
-  it("migrates a v10 store to v11 additively with a backup", () => {
+  it("migrates a v10 store to v12 additively with a backup", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-groups-mig-"));
     dirs.push(dir);
     const file = path.join(dir, "data.sqlite");
@@ -363,14 +363,75 @@ describe("GroupService Fase 1", () => {
     v10.db.prepare("INSERT INTO settings(key,value) VALUES('language','\"en\"')").run();
     v10.db.close();
     const v11 = openDatabase(sqlite, file, backups);
-    expect(SCHEMA_VERSION).toBe(11);
+    expect(SCHEMA_VERSION).toBe(12);
     expect(v11.migratedFrom).toBe(10);
     expect(v11.backupPath).toBeTruthy();
-    expect(readSchemaVersion(v11.db)).toBe(11);
-    for (const t of ["chat_groups", "chat_group_members", "chat_group_messages", "chat_group_tasks"]) {
+    expect(readSchemaVersion(v11.db)).toBe(12);
+    for (const t of ["chat_groups", "chat_group_members", "chat_group_messages", "chat_group_tasks", "chat_group_work_items", "chat_group_artifacts"]) {
       expect(v11.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t), t).toBeTruthy();
     }
     expect((v11.db.prepare("SELECT value FROM settings WHERE key='language'").get() as { value: string }).value).toBe('"en"');
     v11.db.close();
+  });
+});
+
+describe("blueprint penuntasan Grup Chat beta.9", () => {
+  it("@all creates one task per member under one work item; duplicate direct task is prevented", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim Muse Redy", employeeIds: EMPLOYEES.map((e) => e.id) });
+    const sent = svc.send(created.group.id, "@all kerjakan P0 bersama sesuai role", "req-all-0001");
+    expect(sent.tasks).toHaveLength(5);
+    expect(sent.workItems).toHaveLength(1);
+    expect(sent.tasks.every((t) => t.workItemId === sent.workItems[0].id)).toBe(true);
+    const again = svc.send(created.group.id, "@baxter kerjakan P0 bersama sesuai role", "req-all-0002");
+    // Baxter duplicate prevented; no sixth employee task.
+    expect(h.fake.tasks.size).toBe(5);
+    expect(again.messages.some((m) => m.body.includes("dicegah"))).toBe(true);
+    h.db.close();
+  });
+
+  it("freeze cancels active tasks, blocks new tasks/handoffs, resume reopens", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim", employeeIds: EMPLOYEES.map((e) => e.id) });
+    const sent = svc.send(created.group.id, "@baxter buat UI", "req-freeze-01");
+    const code = sent.tasks[0].employeeTaskCode!;
+    const frozen = svc.freeze(created.group.id);
+    expect(frozen.group.frozenAt).toBeTruthy();
+    expect(h.fake.tasks.get(code)!.state).toBe("cancelled");
+    const blocked = svc.send(created.group.id, "@pepper buat API", "req-freeze-02");
+    expect(blocked.tasks).toHaveLength(1);
+    expect(blocked.messages.some((m) => m.body.includes("dibekukan"))).toBe(true);
+    const resumed = svc.resume(created.group.id);
+    expect(resumed.group.frozenAt).toBeNull();
+    const after = svc.send(created.group.id, "@pepper buat API sekarang", "req-freeze-03");
+    expect(after.tasks.length).toBeGreaterThan(1);
+    h.db.close();
+  });
+
+  it("work item completion is evidence-gated; artifacts and blockers persist", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim", employeeIds: EMPLOYEES.map((e) => e.id) });
+    const sent = svc.send(created.group.id, "@baxter buat UI lega", "req-work-0001");
+    const work = sent.workItems[0];
+    expect(() => svc.completeWorkItem(work.id)).toThrow(/bukti wajib/);
+    const task = sent.tasks[0];
+    const fakeTask = h.fake.tasks.get(task.employeeTaskCode!)!;
+    fakeTask.state = "done";
+    h.fake.answers.set(task.employeeTaskCode!, "BLOCKED: patch belum sampai; dampak UI tertunda; bukti log\n```patch\ndiff --git a/x b/x\n```");
+    svc.syncTaskSeq(fakeTask.seq);
+    let detail = svc.detail(created.group.id);
+    expect(detail.blockers.some((b) => !b.resolvedAt)).toBe(true);
+    expect(detail.artifacts.some((a) => a.kind === "patch")).toBe(true);
+    detail = svc.resolveBlocker(task.id, "patch artefak diterima dan diterapkan");
+    expect(detail.blockers[0].resolvedAt).toBeTruthy();
+    for (const kind of ["test", "review", "field"]) {
+      detail = svc.addArtifact(created.group.id, { name: `Bukti ${kind}`, kind, content: `${kind} lulus`, workItemId: work.id });
+    }
+    detail = svc.completeWorkItem(work.id);
+    expect(detail.workItems[0].status).toBe("done");
+    h.db.close();
   });
 });

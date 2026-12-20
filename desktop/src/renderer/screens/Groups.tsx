@@ -1,6 +1,6 @@
 import { ArrowDown, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Send, Square, UserPlus, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { GROUP_TASK_LABEL, mentionAliases, type ChatGroup, type GroupDetail, type GroupTaskStatus } from "@shared/groups";
+import { GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupDetail, type GroupTaskStatus } from "@shared/groups";
 import type { StatusTone } from "@shared/accountMachine";
 import { EmployeeAvatar } from "../components/EmployeeBits";
 import { Button, Empty, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
@@ -33,16 +33,14 @@ const requestId = () => `group-${Date.now()}-${Math.random().toString(36).slice(
 /** Jarak dari bawah (px) yang masih dianggap "sedang mengikuti pesan terbaru". */
 const NEAR_BOTTOM_PX = 140;
 
-/** Elemen yang bisa menerima fokus keyboard di dalam drawer (untuk focus trap). */
-const DRAWER_FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 type ViewportMode = "wide" | "mid" | "narrow";
-type InspectorTab = "ringkasan" | "tugas" | "anggota" | "aturan";
+type InspectorTab = "ringkasan" | "tugas" | "kendala" | "bukti" | "anggota" | "aturan";
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
   { id: "ringkasan", label: "Ringkasan" },
   { id: "tugas", label: "Tugas" },
+  { id: "kendala", label: "Kendala" },
+  { id: "bukti", label: "Bukti" },
   { id: "anggota", label: "Anggota" },
   { id: "aturan", label: "Aturan" },
 ];
@@ -78,7 +76,16 @@ export function Groups() {
   const [name, setName] = useState("Tim Muse");
   const [description, setDescription] = useState("Ruang gotong royong Juno, Baxter, Pepper, Merlin, dan Pax");
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = detail ? drafts[detail.group.id] ?? "" : "";
+  const setDraft = (value: string | ((d: string) => string)) => {
+    const gid = detail?.group.id;
+    if (!gid) return;
+    setDrafts((prev) => ({ ...prev, [gid]: typeof value === "function" ? (value as (d: string) => string)(prev[gid] ?? "") : value }));
+  };
+  const [artifactName, setArtifactName] = useState("");
+  const [artifactKind, setArtifactKind] = useState("patch");
+  const [artifactContent, setArtifactContent] = useState("");
   const [sending, setSending] = useState(false);
   const [adding, setAdding] = useState(false);
 
@@ -96,14 +103,6 @@ export function Groups() {
   const listToggleRef = useRef<HTMLButtonElement>(null);
   const inspectorToggleRef = useRef<HTMLButtonElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
-  const listCollapseRef = useRef<HTMLButtonElement>(null);
-  const railExpandRef = useRef<HTMLButtonElement>(null);
-  const creatingNameRef = useRef<HTMLInputElement>(null);
-  const listPanelRef = useRef<HTMLElement>(null);
-  const inspectorPanelRef = useRef<HTMLElement>(null);
-  // Zona panel yang terakhir memegang fokus; dipakai memulihkan fokus bila resize
-  // melewati breakpoint meng-unmount panel itu (fokus jatuh ke body tanpa focusin baru).
-  const focusZoneRef = useRef<"daftar" | "inspector" | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const nearBottomRef = useRef(true);
   const prevGroupRef = useRef<string | null>(null);
@@ -159,41 +158,11 @@ export function Groups() {
     }
   }, [employees, picked.size]);
 
-  // Catat panel mana yang memegang fokus; fokus di luar panel (composer, toggle) mengosongkannya.
-  useEffect(() => {
-    const onFocusIn = (e: FocusEvent) => {
-      const t = e.target as Node | null;
-      if (t && listPanelRef.current?.contains(t)) focusZoneRef.current = "daftar";
-      else if (t && inspectorPanelRef.current?.contains(t)) focusZoneRef.current = "inspector";
-      else focusZoneRef.current = null;
-    };
-    document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
-  }, []);
-
-  /** Pulihkan fokus ke tombol pengganti hanya bila elemen yang fokus ter-unmount (fokus jatuh ke body). */
-  const restoreFocusSoon = useCallback((ref: { current: HTMLElement | null }) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (!active || active === document.body) ref.current?.focus({ preventScroll: true });
-    }));
-  }, []);
-
   // Pindah breakpoint: drawer overlay selalu mulai tertutup, timeline tidak pernah tertutup panel.
-  // Bila fokus sedang di dalam panel yang ter-unmount karena resize, fokus dipulihkan ke tombol
-  // toggle panel itu di mode baru, bukan dibiarkan jatuh ke body.
-  const prevModeRef = useRef(mode);
   useEffect(() => {
-    if (prevModeRef.current === mode) return;
-    prevModeRef.current = mode;
-    const zone = focusZoneRef.current;
     setListDrawerOpen(false);
     setInspectorDrawerOpen(false);
-    if (zone === "inspector") restoreFocusSoon(inspectorToggleRef);
-    else if (zone === "daftar") {
-      restoreFocusSoon(mode === "narrow" ? listToggleRef : listCollapsed ? railExpandRef : listCollapseRef);
-    }
-  }, [mode, listCollapsed, restoreFocusSoon]);
+  }, [mode]);
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -257,39 +226,16 @@ export function Groups() {
     listToggleRef.current?.focus();
   }, []);
 
-  // Esc menutup drawer overlay (yang paling atas dulu) dan mengembalikan fokus ke tombolnya;
-  // Tab/Shift+Tab terperangkap di dalam drawer teratas (focus trap) selama drawer terbuka.
+  // Esc menutup drawer/inspector overlay (yang paling atas dulu) dan mengembalikan fokus ke tombolnya.
   useEffect(() => {
     if (!listDrawerOpen && !inspectorDrawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (inspectorDrawerOpen) closeInspectorDrawer();
-        else closeListDrawer();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const panel = inspectorDrawerOpen ? inspectorPanelRef.current : listPanelRef.current;
-      if (!panel) return;
-      const focusable = [...panel.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE)].filter(
-        (el) => el.getClientRects().length > 0,
-      );
-      if (!focusable.length) {
-        e.preventDefault();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey && (active === first || !active || !panel.contains(active))) {
-        e.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!e.shiftKey && (active === last || !active || !panel.contains(active))) {
-        e.preventDefault();
-        first.focus({ preventScroll: true });
-      }
+      if (e.key !== "Escape") return;
+      if (inspectorDrawerOpen) closeInspectorDrawer();
+      else closeListDrawer();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [listDrawerOpen, inspectorDrawerOpen, closeInspectorDrawer, closeListDrawer]);
 
   // Drawer yang baru terbuka menerima fokus di tombol tutupnya.
@@ -334,11 +280,9 @@ export function Groups() {
   };
 
   const openCreating = () => {
-    const fromDrawer = listDrawerOpen || inspectorDrawerOpen;
     setListDrawerOpen(false);
     setInspectorDrawerOpen(false);
     setCreating(true);
-    if (fromDrawer) restoreFocusSoon(creatingNameRef);
   };
 
   const appendMention = (alias: string) => {
@@ -355,7 +299,7 @@ export function Groups() {
   const nonMembers = employees.filter((e) => !memberIds.has(e.id));
 
   // ---------------------------------------------------------------- daftar grup (expanded / rail / drawer)
-  const groupButton = (g: ChatGroup, inDrawer = false) => (
+  const groupButton = (g: ChatGroup) => (
     <button
       key={g.id}
       type="button"
@@ -363,8 +307,6 @@ export function Groups() {
       onClick={() => {
         setListDrawerOpen(false);
         navigate(`/groups/${g.id}`);
-        // Tombol pilihan ter-unmount bersama drawer; fokus dipulihkan ke tombol daftar di header.
-        if (inDrawer) restoreFocusSoon(listToggleRef);
       }}
       className={cx("w-full rounded-[14px] px-3 py-2.5 text-left", detail?.group.id === g.id ? "bg-surface shadow-sm" : "hover:bg-surface/60")}
     >
@@ -379,10 +321,7 @@ export function Groups() {
   // Drawer daftar digeser 92px: sidebar app (collapsed di <1280px) berada di atas stacking context main.
   const listExpanded = (inDrawer: boolean): ReactNode => (
     <aside
-      ref={listPanelRef}
       id={inDrawer ? "grup-daftar-drawer" : "grup-daftar"}
-      role={inDrawer ? "dialog" : undefined}
-      aria-modal={inDrawer || undefined}
       aria-label="Daftar grup"
       className={cx(
         "flex min-h-0 flex-col rounded-lg",
@@ -399,22 +338,18 @@ export function Groups() {
           </IconButton>
         ) : (
           <IconButton
-            ref={listCollapseRef}
             size="sm"
             label="Ciutkan daftar grup"
             aria-expanded={!listCollapsed}
             aria-controls="grup-daftar"
-            onClick={() => preserveReading(() => {
-              setListCollapsed(true);
-              restoreFocusSoon(railExpandRef);
-            })}
+            onClick={() => preserveReading(() => setListCollapsed(true))}
           >
             <PanelLeftClose className="size-4" aria-hidden />
           </IconButton>
         )}
       </div>
       <div className="scroll-area min-h-0 flex-1 overflow-y-auto p-2 pt-1">
-        {groups.map((g) => groupButton(g, inDrawer))}
+        {groups.map(groupButton)}
       </div>
       <div className="border-t border-line p-2">
         <Button className="w-full" icon={<Plus className="size-4" />} onClick={openCreating}>
@@ -425,16 +360,12 @@ export function Groups() {
   );
 
   const listRail = (): ReactNode => (
-    <aside ref={listPanelRef} id="grup-daftar" aria-label="Daftar grup" className="glass-card flex w-[68px] shrink-0 flex-col items-center gap-2 rounded-lg py-2">
+    <aside id="grup-daftar" aria-label="Daftar grup" className="glass-card flex w-[68px] shrink-0 flex-col items-center gap-2 rounded-lg py-2">
       <IconButton
-        ref={railExpandRef}
         label="Buka daftar grup"
         aria-expanded={!listCollapsed}
         aria-controls="grup-daftar"
-        onClick={() => preserveReading(() => {
-          setListCollapsed(false);
-          restoreFocusSoon(listCollapseRef);
-        })}
+        onClick={() => preserveReading(() => setListCollapsed(false))}
       >
         <PanelLeft className="size-5" aria-hidden />
       </IconButton>
@@ -497,19 +428,8 @@ export function Groups() {
 
   const inspector = (inDrawer: boolean): ReactNode => (
     <aside
-      ref={inspectorPanelRef}
       id="grup-inspector"
-      role={inDrawer ? "dialog" : undefined}
-      aria-modal={inDrawer || undefined}
       aria-label="Panel grup"
-      onKeyDown={inDrawer ? undefined : (e) => {
-        if (e.key !== "Escape") return;
-        e.preventDefault();
-        preserveReading(() => {
-          setInspectorOpen(false);
-          restoreFocusSoon(inspectorToggleRef);
-        });
-      }}
       className={cx(
         "flex min-h-0 flex-col rounded-lg",
         inDrawer
@@ -523,10 +443,7 @@ export function Groups() {
           ref={inDrawer ? drawerCloseRef : undefined}
           size="sm"
           label="Tutup panel grup"
-          onClick={() => (inDrawer ? closeInspectorDrawer() : preserveReading(() => {
-            setInspectorOpen(false);
-            restoreFocusSoon(inspectorToggleRef);
-          }))}
+          onClick={() => (inDrawer ? closeInspectorDrawer() : preserveReading(() => setInspectorOpen(false)))}
         >
           <X className="size-4" aria-hidden />
         </IconButton>
@@ -564,6 +481,12 @@ export function Groups() {
           <h3 className="text-base font-semibold text-ink">Papan Gotong Royong</h3>
           {detail ? (
             <>
+              {(detail.workItems ?? []).slice(0, 3).map((w) => (
+                <div key={w.id} className="mt-3 rounded-[12px] bg-surface p-2.5">
+                  <p className="text-sm font-semibold text-ink">{w.title}</p>
+                  <p className="text-xs text-ink-2">Pekerjaan: {w.status} · bukti {w.criteria.filter((c) => w.evidenceKinds.includes(c)).length}/{w.criteria.length} ({w.criteria.join(", ")}) · task DONE {w.doneTasks}/{w.taskCount} (aktivitas, bukan penyelesaian)</p>
+                </div>
+              ))}
               <div className="mt-3 grid grid-cols-4 gap-2 text-center">
                 <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.active}</div><div className="text-xs text-ink-2">Aktif</div></div>
                 <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.done}</div><div className="text-xs text-ink-2">DONE</div></div>
@@ -578,7 +501,7 @@ export function Groups() {
                     <li key={m.employeeId}>
                       <span className="flex min-w-0 items-center gap-2">
                         <EmployeeAvatar avatar={m.avatar} size={24} />
-                        <span className="truncate text-sm font-medium text-ink">{m.employeeName}</span>
+                        <span className="truncate text-sm font-medium text-ink">{shortMemberName(m)}</span> <span className="truncate text-xs text-ink-2">{m.employeeName}</span>
                       </span>
                       <span className="block pl-8 text-xs text-ink-2">{stats?.active ?? 0} aktif · {stats?.done ?? 0} DONE · {stats?.failed ?? 0} gagal</span>
                     </li>
@@ -631,6 +554,64 @@ export function Groups() {
         </>
       ))}
 
+      {tabPanel("kendala", (
+        <>
+          <h3 className="text-base font-semibold text-ink">Papan Kendala</h3>
+          {(detail?.blockers ?? []).length === 0 ? <p className="mt-2 text-sm text-ink-2">Tidak ada kendala tercatat.</p> : (
+            <ul className="mt-3 flex flex-col gap-2.5">
+              {detail!.blockers.map((b) => (
+                <li key={b.groupTaskId} className="rounded-[14px] bg-surface p-3 shadow-sm">
+                  <p className="text-sm font-semibold text-ink">{b.employeeName}{b.resolvedAt ? " · teratasi" : " · aktif"}</p>
+                  <p className="mt-1 break-words text-sm text-danger-ink">{b.blocker}</p>
+                  <p className="text-xs text-ink-2">Tindak lanjut: {b.followUpOwner ?? "-"}</p>
+                  {b.evidence && <p className="mt-1 text-xs text-ink-2">Bukti: {b.evidence}</p>}
+                  {!b.resolvedAt && (
+                    <Button size="sm" className="mt-2" onClick={() => {
+                      const evidence = window.prompt("Bukti kendala teratasi:");
+                      if (evidence) void call<GroupDetail>("group.resolveBlocker", { groupTaskId: b.groupTaskId, evidence }).then(setDetail).catch(() => undefined);
+                    }}>Tandai Teratasi</Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ))}
+
+      {tabPanel("bukti", (
+        <>
+          <h3 className="text-base font-semibold text-ink">Bukti & Artefak</h3>
+          {(detail?.workItems ?? []).map((w) => (
+            <div key={w.id} className="mt-3 rounded-[14px] bg-surface p-3 shadow-sm">
+              <p className="text-sm font-semibold text-ink">{w.title}</p>
+              <p className="text-xs text-ink-2">Status {w.status} · kriteria: {w.criteria.map((c) => `${w.evidenceKinds.includes(c) ? "✓" : "○"} ${c}`).join(" · ")}</p>
+              {w.status !== "done" && (
+                <Button size="sm" className="mt-2" onClick={() => void call<GroupDetail>("group.completeWorkItem", { workItemId: w.id }).then(setDetail).catch(() => undefined)}>Tandai Pekerjaan Selesai</Button>
+              )}
+            </div>
+          ))}
+          <ul className="mt-3 flex flex-col gap-2">
+            {(detail?.artifacts ?? []).map((a) => (
+              <li key={a.id} className="rounded-[12px] bg-surface p-2.5">
+                <p className="text-sm font-medium text-ink">[{a.kind}] {a.name}</p>
+                <p className="text-xs text-ink-2">oleh {a.createdBy} · {time(a.createdAt)}</p>
+                <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-xs text-ink-2">{a.content}</pre>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex flex-col gap-2 border-t border-line pt-3">
+            <TextInput value={artifactName} onChange={(e) => setArtifactName(e.target.value)} placeholder="Nama artefak/patch" />
+            <TextInput value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Jenis: patch/commit/test/screenshot/review/field" />
+            <textarea value={artifactContent} onChange={(e) => setArtifactContent(e.target.value)} rows={4} placeholder="Tempel patch/diff/log/tautan bukti" className="resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
+            <Button size="sm" variant="primary" disabled={!artifactName.trim() || !artifactContent.trim() || !detail} onClick={() => {
+              if (!detail) return;
+              void call<GroupDetail>("group.addArtifact", { id: detail.group.id, name: artifactName, kind: artifactKind, content: artifactContent, workItemId: detail.workItems?.[0]?.id })
+                .then((d) => { setDetail(d); setArtifactName(""); setArtifactContent(""); }).catch(() => undefined);
+            }}>Lampirkan Artefak</Button>
+          </div>
+        </>
+      ))}
+
       {tabPanel("anggota", (
         <>
           <div className="flex items-center justify-between">
@@ -644,7 +625,7 @@ export function Groups() {
               <li key={m.employeeId} className="flex items-center gap-2.5">
                 <EmployeeAvatar avatar={m.avatar} size={34} />
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-semibold text-ink">{m.employeeName}</span>
+                  <span className="block truncate text-sm font-semibold text-ink">{shortMemberName(m)}</span>
                   <span className="block truncate text-xs text-ink-2">@{m.employeeHandle}{m.role ? ` · ${m.role}` : ""}</span>
                 </span>
               </li>
@@ -692,7 +673,7 @@ export function Groups() {
           <div className="grid gap-3 md:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
               Nama grup
-              <TextInput ref={creatingNameRef} value={name} onChange={(e) => setName(e.target.value)} placeholder="Tim Muse" />
+              <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="Tim Muse" />
             </label>
             <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
               Deskripsi
@@ -772,9 +753,14 @@ export function Groups() {
                           <EmployeeAvatar key={m.employeeId} avatar={m.avatar} size={20} className="ring-2 ring-surface" />
                         ))}
                       </span>
-                      {detail.members.length} anggota · {detail.summary.active + detail.summary.blocked + detail.summary.review} tugas berjalan
+                      {detail.members.length} anggota · {detail.summary.active + detail.summary.blocked + detail.summary.review} tugas berjalan{detail.group.frozenAt ? " · DIBEKUKAN" : ""}
                     </p>
                   </div>
+                  {detail.group.frozenAt ? (
+                    <Button size="sm" variant="primary" onClick={() => void call<GroupDetail>("group.resume", { id: detail.group.id }).then(setDetail).catch(() => undefined)}>Resume Grup</Button>
+                  ) : (
+                    <Button size="sm" onClick={() => { if (window.confirm("Bekukan grup? Semua tugas aktif dihentikan dan tidak ada tugas/handoff baru sampai resume.")) void call<GroupDetail>("group.freeze", { id: detail.group.id }).then(setDetail).catch(() => undefined); }}>Bekukan Grup</Button>
+                  )}
                   <Button
                     ref={inspectorToggleRef}
                     size="sm"
@@ -805,7 +791,7 @@ export function Groups() {
                             <div className={cx("flex items-center gap-2 text-xs font-semibold", m.kind === "user" ? "text-on-ink/80" : "text-ink-2")}>
                               {sender && <EmployeeAvatar avatar={sender.avatar} size={22} />}
                               <span className="min-w-0">
-                                <span className="block truncate">{m.senderName}</span>
+                                <span className="block truncate">{sender ? shortMemberName(sender) : m.senderName}</span>
                                 {sender && <span className="block truncate font-normal opacity-80">@{sender.employeeHandle}</span>}
                               </span>
                               {m.kind === "employee" && <Pill tone="ok">Anggota</Pill>}
@@ -832,6 +818,7 @@ export function Groups() {
                 <div className="border-t border-line px-4 py-3">
                   <div className="mx-auto w-full max-w-[880px]">
                     <div className="grup-chip-row mb-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="Tag anggota">
+                      <button type="button" className="shrink-0 whitespace-nowrap rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-on-ink" onClick={() => appendMention("all")}>@all</button>
                       {detail.members.map((m) => {
                         const alias = mentionAliases(m)[0] ?? m.employeeHandle;
                         return (
@@ -841,7 +828,7 @@ export function Groups() {
                             className="shrink-0 whitespace-nowrap rounded-full bg-ink/5 px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-ink/10 hover:text-ink"
                             onClick={() => appendMention(alias)}
                           >
-                            @{alias}
+                            {shortMemberName(m)}
                           </button>
                         );
                       })}
@@ -873,8 +860,11 @@ export function Groups() {
                         Kirim
                       </Button>
                     </div>
+                    {draft.trim() && parseGroupMentions(draft, detail.members).length > 0 && (
+                      <p className="mt-1.5 text-xs font-medium text-ink-2">Tugas akan dibuat untuk: {parseGroupMentions(draft, detail.members).map((m) => shortMemberName(m)).join(", ")}</p>
+                    )}
                     <p className="mt-1.5 text-xs text-ink-3">
-                      Enter kirim · Shift+Enter baris baru · Tag anggota untuk tugas. Employee dapat handoff dengan baris @handle: tugas. @all hanya pengumuman.
+                      Enter kirim · Shift+Enter baris baru · @all memanggil semua anggota. Employee handoff dengan baris @handle: tugas.
                     </p>
                   </div>
                 </div>

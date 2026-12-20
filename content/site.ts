@@ -33,6 +33,36 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.9",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup Chat blueprint: @all calls every member, Bekukan Grup stops all tasks, per-group drafts, deduplication and loop budget, work items with evidence gate, Papan Kendala, artifacts/patch attachments, structured handoff context, and a dominant timeline with inspector tabs.",
+      "vi": "Grup Chat blueprint: @all, Bekukan Grup, draft per grup, deduplikasi, work item dengan gerbang bukti, Papan Kendala, artefak, konteks handoff, timeline dominan.",
+      "zh": "Grup Chat blueprint: @all, freeze group, per-group drafts, deduplication, work items, blockers, artifacts, dominant timeline.",
+      "ja": "Grup Chat blueprint: @all, freeze group, per-group drafts, deduplication, work items, blockers, artifacts, dominant timeline."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.8",
+  "date": "2026-12-20",
+  "bytes": 176209507,
+  "sha256": "867DC0628AE77F3D5B40D921E8F92473BC786B01AB35181FCDE9EFCE35418F75",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.8/Muse4AI-2.1.1-beta.8-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Grup Chat fix: a quoted handoff line in Redy's instruction no longer direct-tags its target, so members no longer work twice.",
+      "vi": "Perbaikan Grup Chat: baris handoff dalam instruksi tidak lagi membuat tugas langsung dobel.",
+      "zh": "Grup Chat fix: quoted handoff lines no longer create duplicate direct tasks.",
+      "ja": "Grup Chat fix: quoted handoff lines no longer create duplicate direct tasks."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.7",
   "date": "2026-12-20",
   "bytes": 176209485,

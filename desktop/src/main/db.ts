@@ -6,7 +6,7 @@ import path from "node:path";
 export type SqliteModule = typeof import("node:sqlite");
 export type Database = import("node:sqlite").DatabaseSync;
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** WAL + synchronous=NORMAL: a committed write survives the app process being killed (AC-JOB-04). */
 export const CONNECTION_PRAGMAS = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;";
@@ -301,6 +301,28 @@ CREATE TABLE IF NOT EXISTS chat_group_tasks(
 CREATE INDEX IF NOT EXISTS chat_group_tasks_group ON chat_group_tasks(group_id, created_at);
 CREATE INDEX IF NOT EXISTS chat_group_tasks_parent ON chat_group_tasks(parent_group_task_id);
 CREATE INDEX IF NOT EXISTS chat_group_tasks_employee_task ON chat_group_tasks(employee_task_seq);
+`,
+  // Blueprint penuntasan Grup Chat: frozen groups, work items, artifacts, dedup/blocker evidence.
+  12: `
+ALTER TABLE chat_groups ADD COLUMN frozen_at INTEGER;
+CREATE TABLE IF NOT EXISTS chat_group_work_items(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'planned',
+  criteria_json TEXT NOT NULL DEFAULT '[]', source_message_id TEXT UNIQUE,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_group_work_items_group ON chat_group_work_items(group_id, created_at);
+ALTER TABLE chat_group_tasks ADD COLUMN work_item_id TEXT;
+ALTER TABLE chat_group_tasks ADD COLUMN dedup_key TEXT;
+ALTER TABLE chat_group_tasks ADD COLUMN blocker_resolved_at INTEGER;
+ALTER TABLE chat_group_tasks ADD COLUMN blocker_evidence TEXT;
+CREATE INDEX IF NOT EXISTS chat_group_tasks_work_item ON chat_group_tasks(work_item_id);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_dedup ON chat_group_tasks(group_id, dedup_key, created_at);
+CREATE TABLE IF NOT EXISTS chat_group_artifacts(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
+  name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'report', content TEXT NOT NULL,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_group_artifacts_group ON chat_group_artifacts(group_id, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_artifacts_work ON chat_group_artifacts(work_item_id, kind);
 `,
 };
 
