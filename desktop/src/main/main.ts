@@ -34,6 +34,7 @@ import { EmployeeService } from "./employee/service";
 import { EmployeeStore } from "./employee/store";
 import { TaskService } from "./employee/tasks";
 import { staffHooks, taskHost, type Staff } from "./employee/wire";
+import { GroupService } from "./groups";
 import { IpcDispatcher, type ShellOps } from "./ipcHandlers";
 import { Logger } from "./logger";
 import { MediaStore } from "./media";
@@ -51,8 +52,7 @@ import { buildToastXml, launchArgument, resolveNoticeRoute, routeFromActivation,
 import { parseReducedMotion, parseTransparency } from "./winDisplay";
 import { loadFixtures } from "./fixtures";
 import { detectInstall, Updater } from "./updater";
-import { UPDATE_MANIFEST_PATH } from "../shared/updates";
-import { SITE_URL } from "@content/site";
+import { UPDATE_MANIFEST_URL } from "../shared/updates";
 
 registerAllLocales();
 
@@ -352,9 +352,16 @@ async function boot(): Promise<void> {
   };
   // Job changes also feed the agent API's long-poll waits (same events the UI gets).
   const jobBus = new EventEmitter();
+  let staff: Staff | null = null;
+  let groups: GroupService | null = null;
   jobBus.setMaxListeners(0);
   const emit = (type: string, payload: unknown) => {
     if (type === "job" && payload) jobBus.emit("job", payload);
+    // Grup Chat: an employee task change updates its group card/timeline (microtask: never inside the task step).
+    if (type === "task" && payload && groups) {
+      const seq = (payload as { seq?: unknown }).seq;
+      if (typeof seq === "number") queueMicrotask(() => groups?.syncTaskSeq(seq));
+    }
     if (type === "settings" && payload) applyLocale((payload as { language?: unknown }).language);
     const p = payload as { id?: string; accountId?: string } | null;
     const key = type === "notice" ? `notice:${++noticeSeq}` : `${type}:${p?.id ?? p?.accountId ?? ""}`;
@@ -368,7 +375,6 @@ async function boot(): Promise<void> {
   const probe = new ProbeWindow("app://bundle/probe.html");
   let coordRef: Coordinator | null = null;
   /** Build 4.0 — the employee and task services, made after the coordinator that asks about them. */
-  let staff: Staff | null = null;
   const media = new MediaStore({ libraryDir: () => coordRef?.settings().libraryDir ?? paths.defaultLibrary, thumbsDir: paths.thumbs, refsDir: paths.refs, probe: probe.probe });
 
   // ---------- accounts / adapters
@@ -568,6 +574,7 @@ async function boot(): Promise<void> {
   // The work given to employees: each turn is a “Hỏi đáp” job that only the employee's own account may run.
   const tasks = new TaskService(employeeStore, employees, taskHost(coord, repo, { now: () => Date.now(), emit, notify: (n) => notify(n), log: (l, s, m, d) => logger.log(l, s, m, d) }));
   staff = { employees, tasks };
+  groups = new GroupService(repo, staff, emit);
   // Test mode only: capabilities "verified" from the first tick, so a restart E2E does not race `__test.setVerified` (B37).
   if (TEST && process.env.MUSE4AI_TEST_VERIFIED) {
     coord.testSetVerified(Object.fromEntries(process.env.MUSE4AI_TEST_VERIFIED.split(",").map((k) => [k.trim(), true])) as Partial<Record<CapabilityKey, boolean>>);
@@ -592,7 +599,7 @@ async function boot(): Promise<void> {
     apiInfo: () => api.diagnostics(),
   });
 
-  // ---------- agent API (spec §4.8): off by default, same coordinator/services as the UI
+  // ---------- agent API / Server Login: private-network default on a fresh store, same coordinator/services as the UI
   const api = new ApiController({
     repo,
     coord,
@@ -616,7 +623,7 @@ async function boot(): Promise<void> {
   const updater = new Updater({
     version: app.getVersion(),
     schema: SCHEMA_VERSION,
-    manifestUrl: testUpdateUrl || `${SITE_URL}${UPDATE_MANIFEST_PATH}`,
+    manifestUrl: testUpdateUrl || UPDATE_MANIFEST_URL,
     loopbackHttp: !!testUpdateUrl,
     fetch: (url, init) => net.fetch(url, init),
     updatesDir: path.join(paths.local, "updates"),
@@ -1035,6 +1042,7 @@ async function boot(): Promise<void> {
     onFirstFrame: () => setImmediate(() => afterFirstFrame("first frame")),
     updater,
     staff,
+    groups,
   });
 
   // Windows without a working COM activator relaunches the exe with the toast's launch argument; the
@@ -1070,6 +1078,7 @@ async function boot(): Promise<void> {
   await coord.init({ deferSessionChecks: true });
   employees.recover();
   tasks.recover();
+  groups.syncAll();
   mark("queue");
   setTimeout(() => afterFirstFrame("timer"), AFTER_FIRST_FRAME_MS);
   try {

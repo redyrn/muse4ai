@@ -232,7 +232,7 @@ export function UpdateCard({ children }: { children?: React.ReactNode }) {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
             <div className="text-base text-ink">{t("Tự kiểm tra bản mới")}</div>
-            <div className="text-sm text-ink-2">{t("Lúc mở app và mỗi 12 giờ, app chỉ đọc một tệp nhỏ trên website Muse4AI — không gửi dữ liệu nào của bạn.")}</div>
+            <div className="text-sm text-ink-2">{t("Lúc mở app và mỗi 12 giờ, app chỉ đọc một tệp nhỏ từ GitHub Releases của fork redyrn/muse4ai — không gửi dữ liệu nào của bạn.")}</div>
           </div>
           <Switch checked={autoCheck} label={t("Tự kiểm tra bản mới")} onChange={(v) => void act("settings.set", { key: "updateCheck", value: v })} />
         </div>

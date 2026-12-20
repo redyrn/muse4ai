@@ -64,6 +64,8 @@ Base `http://127.0.0.1:47821/v1`, header `Authorization: Bearer msk_YOUR_KEY`. A
 | `employee_snapshots` | `GET /v1/employees/{ref}/snapshots` | staff | Stored snapshots, newest first. |
 | `employee_restore` | `POST /v1/employees/{ref}/snapshots/{id}/restore` | staff | Put the profile back as it was in a snapshot. |
 | `account_list` | `GET /v1/accounts` | staff | The user's Muse accounts and which employee each works for. |
+| — | `GET /v1/server/status` | operator | Server Login status and attention items for an operator device. REST only. |
+| — | `GET /v1/accounts/status` | operator | Sanitized employee-account, proxy and quota status for an operator device. REST only. |
 | `employee_set_account` | `POST /v1/employees/{ref}/account` | staff | Attach or switch the account (`account`, `mode`: `merge` or `clean`). |
 | `employee_set_account` | `DELETE /v1/employees/{ref}/account` | staff | Detach the account (the tool takes `account: null`). |
 | `employee_swaps` | `GET /v1/employees/{ref}/swaps` | staff | History of changes of account. |

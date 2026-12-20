@@ -4,6 +4,8 @@ import type { Catalog } from "../index";
 // Keys are the exact Vietnamese source texts (with {placeholders}); `{n|one|other}` picks the English plural.
 
 export default {
+  "Grup": "Groups",
+  "Grup@@nav": "Groups",
   // Loanwords identical in Vietnamese/English; entries exist so zh can translate them.
   "Studio": "Studio",
   "Proxy": "Proxy",
@@ -27,6 +29,8 @@ export default {
   "Đang chờ tài khoản": "Waiting for an account",
   // renderer/components/Chrome.tsx
   "Điều hướng chính": "Main navigation",
+  "Thu gọn thanh bên": "Collapse sidebar",
+  "Mở thanh bên": "Expand sidebar",
   "{badge} lượt chưa xong": "{badge} unfinished {badge|job|jobs}",
   "Có lượt cần anh xem": "Some jobs need review",
   "Tài khoản": "Account",

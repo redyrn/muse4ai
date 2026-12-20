@@ -197,6 +197,22 @@ html[data-glass="light"] .glass-card {
   background-clip: content-box;
 }
 
+/* Grup Chat P0 — chip mention composer satu baris scroll horizontal (composer tidak membengkak),
+   drawer daftar grup/inspector meluncur masuk. Gerak dimatikan aturan reduced-motion di bawah. */
+.grup-chip-row {
+  scrollbar-width: none;
+}
+.grup-chip-row::-webkit-scrollbar {
+  display: none;
+}
+@keyframes grup-drawer-in {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.grup-drawer {
+  animation: grup-drawer-in 180ms var(--ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

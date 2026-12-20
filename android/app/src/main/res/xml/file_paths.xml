@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider hanya untuk APK update terverifikasi di cache internal.
+     Tidak ada path eksternal/publik yang dibagikan. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

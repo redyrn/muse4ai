@@ -178,7 +178,7 @@ export const COMMANDS = {
   "library.get": z.object({ assetId: id }),
 
   "settings.set": z.object({
-    key: z.enum(["perAccountConcurrency", "globalConcurrency", "preSubmitRetries", "notifications", "launchAtLogin", "displayMode", "onboardingStep", "riskAccepted", "lastRoute", "closeToTrayExplained", "extendMaxSteps", "bridgeHttpEnabled", "concurrencyUiPages", "language", "updateCheck"]),
+    key: z.enum(["perAccountConcurrency", "globalConcurrency", "preSubmitRetries", "notifications", "launchAtLogin", "displayMode", "onboardingStep", "riskAccepted", "lastRoute", "closeToTrayExplained", "extendMaxSteps", "bridgeHttpEnabled", "concurrencyUiPages", "language", "updateCheck", "sidebarCollapsed"]),
     value: z.union([z.number(), z.boolean(), z.string().max(300)]),
   }),
   "settings.pickLibraryDir": z.object({}),
@@ -208,10 +208,14 @@ export const COMMANDS = {
   "api.setDomain": z.object({ enabled: z.boolean(), host: z.string().max(300).optional(), proxy: z.enum(["managed", "external"]).optional(), confirmInternet: z.boolean().optional() }),
   "api.domainRetry": z.object({}),
   "api.domainCheck": z.object({}),
-  "api.createKey": z.object({ name: z.string().min(1).max(80), scope: z.enum(["generate", "read", "staff"]) }),
+  "api.createKey": z.object({ name: z.string().min(1).max(80), scope: z.enum(["generate", "read", "operator", "staff"]) }),
   "api.revokeKey": z.object({ id: z.string().min(1).max(40) }),
   "api.revokeClient": z.object({ id: z.string().min(1).max(64) }),
   "api.dismissConsent": z.object({ id: z.string().min(1).max(64) }),
+  "api.createOperatorPairing": z.object({}),
+  "api.approveOperatorPairing": z.object({ id: z.string().min(1).max(64) }),
+  "api.denyOperatorPairing": z.object({ id: z.string().min(1).max(64) }),
+  "api.revokeOperatorDevice": z.object({ id: z.string().min(1).max(64) }),
   "api.requestLog": z.object({ limit: z.number().int().min(1).max(200).optional() }),
   "api.openDocs": z.object({}),
   // Build 3.0 R3-SKILL.5/6 — the Muse4AI Agent Skill: where it would go, install (Replace only when asked), save as ZIP.
@@ -242,6 +246,24 @@ export const COMMANDS = {
   "task.rerun": z.object({ code: taskCode }),
   "task.cancel": z.object({ code: taskCode }),
   "task.remove": z.object({ code: taskCode }),
+  // Grup Chat Fase 1 — local persistent groups; tagged members get ordinary employee tasks.
+  "group.list": z.object({}),
+  "group.detail": z.object({ id }),
+  "group.create": z.object({ name: z.string().max(120), description: z.string().max(1000).optional(), employeeIds: z.array(id).max(50).optional() }),
+  "group.addMembers": z.object({ id, employeeIds: z.array(id).min(1).max(50) }),
+  "group.send": z.object({ id, text: z.string().max(32_000), clientRequestId: z.string().min(8).max(100) }),
+  "group.cancelTask": z.object({ groupTaskId: id }),
+  "group.freeze": z.object({ id }),
+  "group.resume": z.object({ id }),
+  "group.cleanupQueue": z.object({ id }),
+  "group.addArtifact": z.object({ id, name: z.string().max(200), kind: z.string().max(40).optional(), content: z.string().max(200_000), workItemId: id.optional(), groupTaskId: id.optional() }),
+  "group.resolveBlocker": z.object({ groupTaskId: id, evidence: z.string().max(2000) }),
+  "group.completeWorkItem": z.object({ workItemId: id }),
+  "group.setWorkItemOwner": z.object({ workItemId: id, ownerEmployeeId: id.nullable() }),
+  "group.resolveDecision": z.object({ decisionId: id, evidence: z.string().max(2000) }),
+  "group.steerTask": z.object({ groupTaskId: id, workItemId: id.optional(), text: z.string().max(32_000), clientRequestId: z.string().min(8).max(100) }),
+  "group.swarm": z.object({ id, text: z.string().max(32_000), mode: z.enum(["aman", "normal", "besar"]), confirmLarge: z.boolean().optional(), clientRequestId: z.string().min(8).max(100).optional() }),
+  "group.swarmFreeze": z.object({ id }),
   "__test.freeze": z.object({ ms: z.number().int().min(1).max(30000) }),
   /**
    * Build 4.0 E2E: the next `times` calls of one command answer late and/or with an error, so the screens' slow and
@@ -322,6 +344,7 @@ export const SETTINGS_VALIDATORS: Record<string, z.ZodTypeAny> = {
   extendMaxSteps: z.number().int().min(1).max(60),
   language: z.enum(["vi", "en", "zh", "ja"]),
   updateCheck: z.boolean(),
+  sidebarCollapsed: z.boolean(),
 };
 
 export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; code?: string };

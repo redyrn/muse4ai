@@ -57,7 +57,7 @@ const skillText = Object.values(SKILL_SOURCES).join("\n");
 
 describe("FACTS.staff — what the guide and the skill quote — equals the app", () => {
   it("every REST route of employees and tasks is listed once, with the methods the server answers", () => {
-    const served = API_ROUTES.filter((r) => /^\/v1\/(employees|tasks|accounts)(\/|$)/.test(r.template))
+    const served = API_ROUTES.filter((r) => /^\/v1\/(employees|tasks|accounts|server)(\/|$)/.test(r.template))
       .flatMap((r) => r.methods.filter((m) => m !== "HEAD").map((m) => `${m} ${r.template}`))
       .sort();
     const listed = S.operations.map((o) => o.rest as string);
@@ -70,8 +70,8 @@ describe("FACTS.staff — what the guide and the skill quote — equals the app"
     for (const o of S.operations) if (o.tool) listed.set(o.tool, o.scope);
     expect([...listed.keys()].sort()).toEqual(STAFF_TOOLS.map((t) => t.name as string).sort());
     for (const t of STAFF_TOOLS) expect(listed.get(t.name), t.name).toBe(t.scope);
-    // Only the two ZIP routes have no tool.
-    expect(S.operations.filter((o) => o.tool === null).map((o) => o.rest)).toEqual(["POST /v1/employees/import", "GET /v1/employees/{ref}/export"]);
+    // Only the two ZIP routes and the sanitized Server Login status routes have no tool.
+    expect(S.operations.filter((o) => o.tool === null).map((o) => o.rest)).toEqual(["POST /v1/employees/import", "GET /v1/server/status", "GET /v1/accounts/status", "GET /v1/employees/{ref}/export"]);
   });
 
   it("limits, defaults and names are the app's constants", () => {
@@ -99,7 +99,7 @@ describe("FACTS.staff — what the guide and the skill quote — equals the app"
     expect(S.taskCodeExample).toMatch(/^V-\d{4}$/);
   });
 
-  it("the three permissions carry the names Settings › API & agent shows, in both languages", () => {
+  it("the four permissions carry the names Settings › API & agent shows, in both languages", () => {
     for (const s of API_SCOPES) {
       expect(DOC_SCOPE_LABEL[s].vi, s).toBe(API_SCOPE_LABEL[s]);
       expect(DOC_SCOPE_LABEL[s].en, s).toBe(tl("en", API_SCOPE_LABEL[s]));

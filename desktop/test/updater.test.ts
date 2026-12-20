@@ -128,6 +128,27 @@ describe("check (AC-UPD-02…04)", () => {
     expect(s.error).toBe("Thông tin bản mới không hợp lệ");
     expect(s.available).toBe(false);
   });
+  it("lets Electron follow GitHub redirects instead of requesting manual redirect handling", async () => {
+    const seen: unknown[] = [];
+    const u = new Updater(deps({
+      manifestUrl: "https://github.com/redyrn/muse4ai/releases/latest/download/latest.json",
+      fetch: async (_url, init) => {
+        seen.push(init);
+        if ((init as { redirect?: string }).redirect === "manual") throw new TypeError("Redirect was cancelled");
+        return respond(JSON.stringify({
+          version: "2.1.1-beta.6", date: "2026-12-20", page: "https://github.com/redyrn/muse4ai/releases/tag/v2.1.1-beta.6",
+          notes: [{ en: "Fix", vi: "Sua" }],
+          windows: { url: "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.6/Muse4AI-2.1.1-beta.6-Setup-win-x64.exe", sha256: SHA, bytes: EXE.length },
+        }), {}, "https://release-assets.githubusercontent.com/github-production-release-asset/latest.json");
+      },
+    }));
+    u.init(7);
+    const s = await u.check();
+    expect(s.error).toBeNull();
+    expect(s.latest?.version).toBe("2.1.1-beta.6");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toHaveProperty("redirect");
+  });
   it("reports a network failure in plain words", async () => {
     const u = new Updater(deps({ fetch: async () => Promise.reject(new TypeError("fetch failed")) }));
     u.init(7);
@@ -207,7 +228,7 @@ describe("install (AC-UPD-06, AC-UPD-08)", () => {
     expect(await u.install(false)).toEqual({ needsConfirm: false, running: 0 });
     const [file, args] = calls.spawn[0]! as [string, string[]];
     expect(path.basename(file)).toBe("Muse4AI-2.0.0-beta.35-Setup-win-x64.exe");
-    expect(args).toEqual(["/SILENT", "/NORESTART", "/SP-", "/LANG=vi", `/INSTALLROOT=${layout.root}`, "/RELAUNCH=1"]);
+    expect(args).toEqual(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LANG=vi", `/INSTALLROOT=${layout.root}`, "/RELAUNCH=1"]);
     expect(JSON.parse(fs.readFileSync(path.join(dir, "local", "updates", "pending.json"), "utf8"))).toMatchObject({ from: "2.0.0-beta.34", to: "2.0.0-beta.35" });
     vi.advanceTimersByTime(700);
     expect(calls.quit).toBe(1);

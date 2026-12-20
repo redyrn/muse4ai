@@ -17,6 +17,7 @@ import { installSkill, SkillInstallError, skillTargetInfo } from "./skillInstall
 import { UpdateError, type Updater } from "./updater";
 import { StaffIpc } from "./employee/ipc";
 import type { Staff } from "./employee/wire";
+import type { GroupService } from "./groups";
 
 // Command dispatcher: schema-validated input → coordinator/services (AC-SEC-02). Unknown commands are rejected.
 
@@ -79,6 +80,8 @@ export class IpcDispatcher {
       updater?: Updater;
       /** Build 4.0 — employees and their tasks (the same services the agent API uses). */
       staff?: Staff | null;
+      /** Grup Chat Fase 1. */
+      groups?: GroupService | null;
     },
   ) {
     this.staffIpc = opts.staff ? new StaffIpc(opts.staff, sh) : null;
@@ -149,6 +152,29 @@ export class IpcDispatcher {
     const c = this.coord;
     const s = this.svc;
     const a = i as unknown as Record<string, unknown> & { id: string; jobId: string; assetId: string };
+    if (name.startsWith("group.")) {
+      const g = this.opts.groups;
+      if (!g) throw new CommandError("Grup belum siap", "unavailable");
+      switch (name) {
+        case "group.list": return g.list();
+        case "group.detail": return g.detail(a.id);
+        case "group.create": return g.create(a as never);
+        case "group.addMembers": return g.addMembers(a.id, (a as { employeeIds?: unknown }).employeeIds);
+        case "group.send": return g.send(a.id, (a as { text?: unknown }).text, (a as { clientRequestId?: unknown }).clientRequestId);
+        case "group.cancelTask": return g.cancelTask(String((a as { groupTaskId?: unknown }).groupTaskId ?? ""));
+        case "group.freeze": return g.freeze(a.id);
+        case "group.resume": return g.resume(a.id);
+        case "group.cleanupQueue": return g.cleanupQueue(a.id);
+        case "group.addArtifact": return g.addArtifact(a.id, a as never);
+        case "group.resolveBlocker": return g.resolveBlocker(String((a as { groupTaskId?: unknown }).groupTaskId ?? ""), (a as { evidence?: unknown }).evidence);
+        case "group.completeWorkItem": return g.completeWorkItem(String((a as { workItemId?: unknown }).workItemId ?? ""));
+        case "group.setWorkItemOwner": return g.setWorkItemOwner(String((a as { workItemId?: unknown }).workItemId ?? ""), (a as { ownerEmployeeId?: unknown }).ownerEmployeeId ?? null);
+        case "group.resolveDecision": return g.resolveDecision(String((a as { decisionId?: unknown }).decisionId ?? ""), (a as { evidence?: unknown }).evidence);
+        case "group.steerTask": return g.steerTask(a as never);
+        case "group.swarm": return g.swarm(a.id, (a as { text?: unknown }).text, (a as { mode?: unknown }).mode, (a as { confirmLarge?: unknown }).confirmLarge === true, (a as { clientRequestId?: unknown }).clientRequestId);
+        case "group.swarmFreeze": return g.swarmFreeze(a.id);
+      }
+    }
     if (StaffIpc.handles(name)) {
       if (!this.staffIpc) throw new CommandError("Nhân viên chưa sẵn sàng", "unavailable");
       return this.staffIpc.run(name, a);
@@ -161,6 +187,7 @@ export class IpcDispatcher {
           ...(this.opts.updater ? { update: this.opts.updater.status() } : {}),
           // Read after the coordinator's part, so its `rev` is never older than an employee in the list.
           employees: this.opts.staff?.employees.list() ?? [],
+          groups: this.opts.groups?.list() ?? [],
         };
       case "app.ping":
         return { t: Date.now() };
@@ -519,6 +546,14 @@ export class IpcDispatcher {
         return this.mustApi().revokeClient(String(a.id));
       case "api.dismissConsent":
         return this.mustApi().dismissConsent(String(a.id));
+      case "api.createOperatorPairing":
+        return this.mustApi().createOperatorPairing();
+      case "api.approveOperatorPairing":
+        return this.mustApi().approveOperatorPairing(String(a.id));
+      case "api.denyOperatorPairing":
+        return this.mustApi().denyOperatorPairing(String(a.id));
+      case "api.revokeOperatorDevice":
+        return this.mustApi().revokeOperatorDevice(String(a.id));
       case "api.requestLog":
         return this.mustApi().requestLog(a.limit === undefined ? 50 : Number(a.limit));
       // ---------- Build 3.3 updates (AC-UPD, AC-RBK)

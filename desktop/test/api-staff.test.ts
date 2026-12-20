@@ -383,7 +383,7 @@ describe("AC-API-08 (fake Muse) the whole way through, over REST and again over 
 
 describe("AC-API-02 what a key may do", () => {
   // [method, path, body?, scope it needs]
-  const CASES: [string, string, unknown, "read" | "generate" | "staff"][] = [
+  const CASES: [string, string, unknown, "read" | "generate" | "operator" | "staff"][] = [
     ["GET", "/v1/employees", undefined, "read"],
     ["GET", "/v1/employees/bien-kich", undefined, "read"],
     ["GET", "/v1/tasks", undefined, "read"],
@@ -411,8 +411,10 @@ describe("AC-API-02 what a key may do", () => {
     ["POST", "/v1/employees/bien-kich/export-link", undefined, "staff"],
     ["POST", "/v1/employees/import", Buffer.from("PK"), "staff"],
     ["GET", "/v1/accounts", undefined, "staff"],
+    ["GET", "/v1/server/status", undefined, "operator"],
+    ["GET", "/v1/accounts/status", undefined, "operator"],
   ];
-  const RANK = { read: 0, generate: 1, staff: 2 };
+  const RANK = { read: 0, generate: 1, operator: 2, staff: 3 };
   const send = (token: string, [method, p, body]: (typeof CASES)[number]) =>
     rig.req(method, p, { token, ...(Buffer.isBuffer(body) ? { body, headers: { "content-type": "application/octet-stream" } } : body === undefined ? {} : { json: body }) });
 
@@ -448,11 +450,14 @@ describe("AC-API-02 what a key may do", () => {
   }, 30_000);
 
   it("tools/list shows a key only the tools it may call; calling another one is refused with the same words as REST", async () => {
-    const want = (scope: "read" | "generate" | "staff") => STAFF_TOOLS.filter((t) => RANK[t.scope] <= RANK[scope]).map((t) => t.name);
+    const want = (scope: "read" | "generate" | "operator" | "staff") => STAFF_TOOLS.filter((t) => RANK[t.scope] <= RANK[scope]).map((t) => t.name);
     const listed = async (token: string) => (await (await mcp(token)).listTools()).tools.map((t) => t.name).filter((n) => !n.startsWith("muse_"));
     expect(await listed(rig.read)).toEqual(want("read"));
     expect(await listed(rig.gen)).toEqual(want("generate"));
     expect(await listed(staffKey)).toEqual(want("staff"));
+    const operatorKey = rig.api.createKey("Điều hành", "operator").token;
+    expect(await listed(operatorKey)).toEqual(want("operator"));
+    expect(want("operator")).toEqual(want("generate"));
     expect(want("read")).toEqual(["employee_list", "employee_get", "task_get", "task_wait", "task_list"]);
     expect(want("generate")).toEqual(["employee_list", "employee_get", "task_create", "task_reply", "task_cancel", "task_rerun", "task_get", "task_wait", "task_list"]);
     expect(toolsFor("2025-11-25", "staff")).toHaveLength(9 + STAFF_TOOLS.length);
@@ -589,7 +594,7 @@ describe("AC-API-04 the staff permission of a connected app (OAuth)", () => {
 
   it("discovery lists the scope; the page shows it as a box of its own, in plain words, not ticked — in the language of the browser", async () => {
     const meta = (await rig.req("GET", "/.well-known/oauth-authorization-server", { token: null })).json;
-    expect(meta.scopes_supported).toEqual(["read", "generate", "staff"]);
+    expect(meta.scopes_supported).toEqual(["read", "generate", "operator", "staff"]);
 
     const vi = await begin("read generate staff", "vi");
     expect(vi.scopes).toEqual(["read", "generate", "staff"]);

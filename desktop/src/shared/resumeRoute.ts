@@ -3,7 +3,7 @@
 // straight back into an account's live panels, which start work on mount. Pure, unit-tested.
 import type { Snapshot } from "./types";
 
-export function resumeRoute(snap: Pick<Snapshot, "settings" | "batches" | "accounts" | "employees">, jobExists: boolean | null): string {
+export function resumeRoute(snap: Pick<Snapshot, "settings" | "batches" | "accounts" | "employees" | "groups">, jobExists: boolean | null): string {
   if (snap.settings.onboardingStep < 4) return "/onboarding";
   const route = snap.settings.lastRoute || "/studio";
   const [root, id] = route.slice(1).split("/");
@@ -12,6 +12,7 @@ export function resumeRoute(snap: Pick<Snapshot, "settings" | "batches" | "accou
   if (root === "batch") return snap.batches.some((b) => b.id === id) ? `/batch/${id}` : "/batch";
   if (root === "accounts") return snap.accounts.some((a) => a.id === id) ? `/accounts/${id}` : "/accounts";
   // Build 4.0: the employee's page or the list of all tasks, never an open task or a deleted employee.
+  if (root === "groups") return snap.groups?.some((g) => g.id === id) ? `/groups/${id}` : "/groups";
   if (root === "employees") return id === "tasks" ? "/employees/tasks" : snap.employees?.some((e) => e.id === id) ? `/employees/${id}` : "/employees";
   return route;
 }

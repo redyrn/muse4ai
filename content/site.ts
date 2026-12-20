@@ -33,6 +33,156 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.14",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup queue cleanup: Bekukan Grup always cancels every active task and sync never resurrects cancelled tasks, Bersihkan antrean lama archives cancelled/failed/duplicate tasks without deleting the timeline, handoffs are capped by active tasks per group while Redy's direct review/decision messages are never budget-locked, task cards stay readable, and Multica Fase 1 work-item owner, decision inbox, and steer are included.",
+      "vi": "Grup: Bekukan membatalkan semua tugas aktif, Bersihkan antrean lama mengarsipkan tugas lama, pesan langsung Redy tidak dikunci anggaran.",
+      "zh": "Grup queue cleanup: freeze cancels active tasks, archive old queue, owner/inbox/steer included.",
+      "ja": "Grup queue cleanup: freeze cancels active tasks, archive old queue, owner/inbox/steer included."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.13",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup panel tabs fix: all seven inspector tabs wrap into visible rows instead of being cut off in a hidden horizontal scroll, so Ringkasan, SWARM, Tugas, Kendala, Bukti, Anggota, and Aturan are all clickable at any panel width.",
+      "vi": "Panel Grup: semua tujuh tab terlihat dan dapat diklik, tidak lagi terpotong scroll horizontal tersembunyi.",
+      "zh": "Grup panel tabs fix: all seven tabs wrap and stay clickable.",
+      "ja": "Grup panel tabs fix: all seven tabs wrap and stay clickable."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.12",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "SWARM board fix: wider inspector on the SWARM tab, collapsible per-head cards with short names and clear quota/status, subagent status rises from head-reply evidence (dispatched/done + marker, blocked runtime) instead of staying on waiting-for-runtime, and Resume no longer revives a frozen SWARM run.",
+      "vi": "SWARM: papan lebih lega, kartu kepala dapat dilipat, status sub-agen naik dari bukti balasan kepala, Resume tidak menghidupkan SWARM lama.",
+      "zh": "SWARM board fix: wider panel, collapsible head cards, evidence-based subagent status.",
+      "ja": "SWARM board fix: wider panel, collapsible head cards, evidence-based subagent status."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.11",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Fix: the main sidebar panel button now folds the sidebar to an icon rail and back at any desktop width, widening the Grup Chat timeline; the choice persists across restarts.",
+      "vi": "Perbaikan: tombol panel sidebar utama sekarang melipat sidebar menjadi rail ikon dan membukanya lagi di semua lebar desktop; pilihan tersimpan setelah restart.",
+      "zh": "Fix: main sidebar panel button folds/unfolds at any desktop width and persists.",
+      "ja": "Fix: main sidebar panel button folds/unfolds at any desktop width and persists."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.10",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup Chat member inbox: open Juno/Baxter/Pepper/Merlin/Pax subthreads to see who chats or assigns each member, with sender/direction/search filters; main sidebar folds to an icon rail to widen the chat area.",
+      "vi": "Grup Chat: inbox per anggota dengan filter pengirim/arah/pencarian; sidebar utama dapat dilipat menjadi rail ikon.",
+      "zh": "Grup Chat member inbox with sender/direction/search filters; main sidebar folds to an icon rail.",
+      "ja": "Grup Chat member inbox with sender/direction/search filters; main sidebar folds to an icon rail."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.9",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup Chat blueprint: @all calls every member, Bekukan Grup stops all tasks, per-group drafts, deduplication and loop budget, work items with evidence gate, Papan Kendala, artifacts/patch attachments, structured handoff context, and a dominant timeline with inspector tabs.",
+      "vi": "Grup Chat blueprint: @all, Bekukan Grup, draft per grup, deduplikasi, work item dengan gerbang bukti, Papan Kendala, artefak, konteks handoff, timeline dominan.",
+      "zh": "Grup Chat blueprint: @all, freeze group, per-group drafts, deduplication, work items, blockers, artifacts, dominant timeline.",
+      "ja": "Grup Chat blueprint: @all, freeze group, per-group drafts, deduplication, work items, blockers, artifacts, dominant timeline."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.8",
+  "date": "2026-12-20",
+  "bytes": 176209507,
+  "sha256": "867DC0628AE77F3D5B40D921E8F92473BC786B01AB35181FCDE9EFCE35418F75",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.8/Muse4AI-2.1.1-beta.8-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Grup Chat fix: a quoted handoff line in Redy's instruction no longer direct-tags its target, so members no longer work twice.",
+      "vi": "Perbaikan Grup Chat: baris handoff dalam instruksi tidak lagi membuat tugas langsung dobel.",
+      "zh": "Grup Chat fix: quoted handoff lines no longer create duplicate direct tasks.",
+      "ja": "Grup Chat fix: quoted handoff lines no longer create duplicate direct tasks."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.7",
+  "date": "2026-12-20",
+  "bytes": 176209485,
+  "sha256": "4E3E4A10D0BBCF2431527AC40B455BE01D702BA4D8012F8A9607ABE070D67390",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.7/Muse4AI-2.1.1-beta.7-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Grup Chat team workspace: tag employees, replies and CLAIM/Bekerja/DONE/Gagal cards return to a persistent timeline, structured handoffs between members, Papan Gotong Royong, and workflow rules.",
+      "vi": "Grup Chat: tag employee, balasan dan status CLAIM/Bekerja/DONE/Gagal kembali ke timeline persisten, handoff terstruktur antaranggota, Papan Gotong Royong, dan aturan workflow.",
+      "zh": "Grup Chat team workspace with employee tags, persistent timeline, structured handoffs, and workflow rules.",
+      "ja": "Grup Chat team workspace with employee tags, persistent timeline, structured handoffs, and workflow rules."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.6",
+  "date": "2026-12-20",
+  "bytes": 176172924,
+  "sha256": "457A93873E768268CE0C249FE8AE1362524F5FFAB5191A62C4B614218D802047",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.6/Muse4AI-2.1.1-beta.6-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it, and only accepts the final asset host.",
+      "vi": "Ban fork sua cap nhat: Check now theo redirect GitHub thay vi huy, va chi chap nhan host asset cuoi.",
+      "zh": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it.",
+      "ja": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it."
+    }
+  ]
+},
+{
+  "version": "2.1.1-beta.5",
+  "date": "2026-12-20",
+  "bytes": 176173451,
+  "sha256": "063C0C96C2F56164492C5C0065B16E642138F5886C2CE64087E41AE8608F6DB3",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.5/Muse4AI-2.1.1-beta.5-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.",
+      "vi": "Ban fork: Server Login, Android Operator va cap nhat trong app truc tiep tu redyrn/muse4ai.",
+      "zh": "Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.",
+      "ja": "Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.4",
   "date": "2026-12-19",
   "bytes": 176172446,

@@ -120,6 +120,8 @@ const ROUTES: Route[] = [
   { template: "/v1/employees/{ref}/export", methods: ["GET"], auth: "key-or-signature", match: /^\/v1\/employees\/([^/]+)\/export$/ },
   { template: "/v1/employees/{ref}/export-link", methods: ["POST"], auth: "key", match: /^\/v1\/employees\/([^/]+)\/export-link$/ },
   { template: "/v1/accounts", methods: ["GET"], auth: "key", match: /^\/v1\/accounts$/ },
+  { template: "/v1/server/status", methods: ["GET"], auth: "key", match: /^\/v1\/server\/status$/ },
+  { template: "/v1/accounts/status", methods: ["GET"], auth: "key", match: /^\/v1\/accounts\/status$/ },
   { template: "/v1/tasks", methods: ["GET", "POST"], auth: "key", match: /^\/v1\/tasks$/ },
   { template: "/v1/tasks/{code}", methods: ["GET"], auth: "key", match: /^\/v1\/tasks\/([^/]+)$/ },
   { template: "/v1/tasks/{code}/wait", methods: ["GET"], auth: "key", match: /^\/v1\/tasks\/([^/]+)\/wait$/ },
@@ -133,7 +135,7 @@ const ROUTES: Route[] = [
 export const API_ROUTES: readonly { template: string; methods: readonly string[] }[] = ROUTES.map((r) => ({ template: r.template, methods: r.methods }));
 
 /** The routes of Build 4.0 §2.6 (handled by `staffRoute`). */
-const isStaffRoute = (template: string) => template === "/v1/accounts" || template.startsWith("/v1/employees") || template.startsWith("/v1/tasks");
+const isStaffRoute = (template: string) => template === "/v1/accounts" || template === "/v1/server/status" || template === "/v1/accounts/status" || template.startsWith("/v1/employees") || template.startsWith("/v1/tasks");
 
 /** A path part as the caller meant it; a broken %-escape is the caller's mistake, not ours. */
 function pathPart(raw: string | undefined): string {
@@ -506,7 +508,7 @@ export class ApiServer {
       return this.bytes(res, 200, Buffer.from(zip.bytes), "application/zip", { "Content-Disposition": `attachment; filename="${zip.fileName.replace(/[^A-Za-z0-9._-]/g, "_")}"` });
     }
     const key = r.key!;
-    const need = (scope: "read" | "generate" | "staff", bucket: ApiBucket) => {
+    const need = (scope: "read" | "generate" | "operator" | "staff", bucket: ApiBucket) => {
       this.d.service.requireScope(key, scope);
       this.take(key, bucket);
     };
@@ -601,6 +603,12 @@ export class ApiServer {
       case "/v1/accounts":
         need("staff", "read");
         return this.json(res, 200, staff.listAccounts(key));
+      case "/v1/server/status":
+        need("operator", "read");
+        return this.json(res, 200, staff.serverStatus(key));
+      case "/v1/accounts/status":
+        need("operator", "read");
+        return this.json(res, 200, staff.accountsStatus(key));
 
       // ------------------------------------------------------------ tasks
       case "/v1/tasks": {

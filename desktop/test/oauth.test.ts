@@ -66,7 +66,8 @@ describe("AC-OAS-01 — redirect URIs, PKCE and scopes are decided before anythi
   });
 
   it("unknown scope words grant nothing, and read/generate map onto the app's own scope names", () => {
-    expect(parseScopes("read generate delete")).toEqual(["read", "generate"]);
+    expect(parseScopes("read generate operator delete")).toEqual(["read", "generate", "operator"]);
+    expect(apiScopeOf(["operator"])).toBe("operator");
     expect(parseScopes(null)).toEqual([]);
     expect(scopeText(["generate", "read"]).split(" ").sort()).toEqual(["generate", "read"]);
     expect(apiScopeOf(["generate"])).toBe("generate");
@@ -95,12 +96,13 @@ describe("AC-OAS-01 — redirect URIs, PKCE and scopes are decided before anythi
     expect(as.grant_types_supported).toEqual(["authorization_code", "refresh_token"]);
     expect(as.code_challenge_methods_supported).toEqual(["S256"]);
     expect(as.token_endpoint_auth_methods_supported).toEqual(["none"]);
-    expect(as).not.toHaveProperty("device_authorization_endpoint");
+    expect(as.device_authorization_endpoint).toBe("https://muse.example/oauth/device/claim");
+    expect(as.device_token_endpoint).toBe("https://muse.example/oauth/device/token");
     expect(as).not.toHaveProperty("introspection_endpoint");
     expect(Object.keys(as).sort()).toEqual(
       [
         "authorization_endpoint", "code_challenge_methods_supported", "grant_types_supported", "issuer", "jwks_uri",
-        "registration_endpoint", "response_types_supported", "revocation_endpoint", "scopes_supported",
+        "registration_endpoint", "response_types_supported", "revocation_endpoint", "scopes_supported", "device_authorization_endpoint", "device_token_endpoint",
         "service_documentation", "token_endpoint", "token_endpoint_auth_methods_supported",
         "token_endpoint_auth_signing_alg_values_supported",
       ].sort(),

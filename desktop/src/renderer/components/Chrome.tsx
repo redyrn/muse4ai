@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, Plug, RefreshCw, Settings as SettingsIcon, Users, X, Wrench, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, MessagesSquare, PanelLeft, PanelLeftClose, Plug, RefreshCw, Settings as SettingsIcon, Users, X, Wrench, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
@@ -22,6 +22,7 @@ const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
   "/library": Images,
   "/accounts": Users,
   "/employees": IdCard,
+  "/groups": MessagesSquare,
   "/settings/general": SettingsIcon,
   "/guide": BookOpen,
 };
@@ -30,7 +31,7 @@ export function TitleBar() {
   return <div className="drag pointer-events-auto fixed inset-x-0 top-0 z-30 h-11" aria-hidden />;
 }
 
-export function Sidebar({ collapsed }: { collapsed: boolean }) {
+export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle?: () => void }) {
   const r = useRoute();
   const counts = useUi((s) => s.snap?.counts);
   const accounts = useUi((s) => s.snap?.accounts ?? []);
@@ -44,10 +45,23 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const more = accounts.length - shown.length;
   const active = (route: string) => r.path === route || r.path.startsWith(route.replace("/general", "") + "/") || (route === "/settings/general" && r.path.startsWith("/settings"));
   return (
-    <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col rounded-lg pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
-      <div className={cx("drag flex h-12 items-center gap-2.5", collapsed ? "justify-center" : "px-5")}>
+    <nav id="sidebar-utama" data-sidebar-collapsed={collapsed || undefined} aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col rounded-lg pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
+      <div className={cx("drag flex items-center gap-2.5", collapsed ? "flex-col justify-center gap-1.5 py-1" : "h-12 px-5")}>
         <img src={logo} alt="" width={30} height={30} className="size-[30px] rounded-[9px]" />
-        {!collapsed && <span className="text-md font-semibold tracking-tight text-ink">Muse4AI</span>}
+        {!collapsed && <span className="flex-1 text-md font-semibold tracking-tight text-ink">Muse4AI</span>}
+        {onToggle && (
+          <IconButton
+            size="sm"
+            label={collapsed ? t("Mở thanh bên") : t("Thu gọn thanh bên")}
+            aria-expanded={!collapsed}
+            aria-controls="sidebar-utama"
+            title={collapsed ? t("Mở thanh bên") : t("Thu gọn thanh bên")}
+            className="no-drag relative z-40"
+            onClick={onToggle}
+          >
+            {collapsed ? <PanelLeft className="size-5" aria-hidden /> : <PanelLeftClose className="size-5" aria-hidden />}
+          </IconButton>
+        )}
       </div>
       <ul className={cx("mt-3 flex flex-col gap-1", collapsed ? "items-center px-2" : "px-3")}>
         {NAV.map((n) => {

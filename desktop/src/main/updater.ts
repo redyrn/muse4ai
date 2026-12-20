@@ -5,6 +5,7 @@ import {
   consoleLaunchArgs,
   installerArgs,
   installerFileName,
+  isAllowedUpdateRedirect,
   isNewer,
   mergeVersionsRecord,
   parseManifest,
@@ -72,6 +73,14 @@ export interface UpdaterDeps {
   comspec?: string;
   /** Test mode only: accept a fake release served over http from 127.0.0.1 (isolated lab). */
   loopbackHttp?: boolean;
+  /** Opt-in prerelease channel flag; defaults to false (stable only). */
+  includePrerelease?: boolean;
+  /** Optional predicate to classify whether a manifest version is a prerelease. */
+  isPrereleaseVersion?: (version: string) => boolean;
+}
+
+export function isPrereleaseVersionDefault(version: string): boolean {
+  return /-(alpha|beta|rc|dev|canary|next|prerelease)/i.test(version);
 }
 
 interface Pending {
@@ -200,6 +209,19 @@ export class Updater {
     this.d.emit(this.status());
   }
 
+  /**
+   * Electron net.fetch cancels a redirect when redirect:"manual" is requested, so let Chromium follow it and
+   * validate the final URL instead. GitHub release assets may land only on GitHub's signed asset hosts; any
+   * other starting URL must stay on its own origin. Downloads are additionally size + SHA-256 verified.
+   */
+  private async fetchAllowed(url: string, signal: AbortSignal, headers: Record<string, string>): Promise<Response> {
+    const res = await this.d.fetch(url, { signal, headers });
+    if (res.url && res.url !== url && !isAllowedUpdateRedirect(url, res.url)) {
+      throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+    }
+    return res;
+  }
+
   /** AC-UPD-02 — first automatic check a minute after the first frame, then every 12 hours (only while the switch is on). */
   schedule(): void {
     const tick = () => {
@@ -228,7 +250,7 @@ export class Updater {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), UPDATE_LIMITS.timeoutMs);
     try {
-      const res = await this.d.fetch(this.d.manifestUrl, { signal: ctl.signal, headers: { Accept: "application/json", "User-Agent": `Muse4AI/${this.d.version}` } });
+      const res = await this.fetchAllowed(this.d.manifestUrl, ctl.signal, { Accept: "application/json", "User-Agent": `Muse4AI/${this.d.version}` });
       if (!res.ok) throw new UpdateError(`Website trả mã ${res.status}`, "http");
       const body = await readCapped(res, UPDATE_LIMITS.manifestMaxBytes);
       if (body === null) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
@@ -238,10 +260,19 @@ export class Updater {
       } catch {
         throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
       }
-      const parsed = parseManifest(json, res.url || this.d.manifestUrl, { loopbackHttp: this.d.loopbackHttp });
+      const parsed = parseManifest(json, this.d.manifestUrl, { loopbackHttp: this.d.loopbackHttp });
       if (!parsed.ok) {
         this.d.log("warn", "manifest refused", { reason: parsed.reason });
         throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+      }
+      if (this.d.includePrerelease === false) {
+        const isPrerelease = (this.d.isPrereleaseVersion ?? isPrereleaseVersionDefault)(parsed.manifest.version);
+        if (isPrerelease) {
+          this.d.log("info", "prerelease manifest skipped", { version: parsed.manifest.version });
+          this.error = null;
+          this.checkedAt = this.now();
+          return this.status();
+        }
       }
       const switched = this.latest?.version !== parsed.manifest.version;
       this.latest = parsed.manifest;
@@ -322,7 +353,7 @@ export class Updater {
     try {
       fs.mkdirSync(this.d.updatesDir, { recursive: true });
       fd = fs.openSync(part, "w");
-      const res = await this.d.fetch(m.url, { signal: ctl.signal, headers: { "User-Agent": `Muse4AI/${this.d.version}` } });
+      const res = await this.fetchAllowed(m.url, ctl.signal, { "User-Agent": `Muse4AI/${this.d.version}` });
       if (!res.ok || !res.body) throw new UpdateError(`Máy chủ trả mã ${res.status}`, "http");
       const reader = res.body.getReader();
       for (;;) {

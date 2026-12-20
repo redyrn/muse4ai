@@ -5,6 +5,54 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.14 — 2026-12-20
+
+- Grup queue cleanup: Bekukan Grup always cancels every active task and sync never resurrects cancelled tasks, Bersihkan antrean lama archives cancelled/failed/duplicate tasks without deleting the timeline, handoffs are capped by active tasks per group while Redy's direct review/decision messages are never budget-locked, task cards stay readable, and Multica Fase 1 work-item owner, decision inbox, and steer are included.
+
+## 2.1.1-beta.13 — 2026-12-20
+
+- Grup panel tabs fix: all seven inspector tabs wrap into visible rows instead of being cut off in a hidden horizontal scroll, so Ringkasan, SWARM, Tugas, Kendala, Bukti, Anggota, and Aturan are all clickable at any panel width.
+
+## 2.1.1-beta.12 — 2026-12-20
+
+- SWARM board fix: wider inspector on the SWARM tab, collapsible per-head cards with short names and clear quota/status, subagent status rises from head-reply evidence (dispatched/done + marker, blocked runtime) instead of staying on waiting-for-runtime, and Resume no longer revives a frozen SWARM run.
+
+## 2.1.1-beta.11 — 2026-12-20
+
+- Fix: the main sidebar panel button now folds the sidebar to an icon rail and back at any desktop width, widening the Grup Chat timeline; the choice persists across restarts.
+
+## 2.1.1-beta.10 — 2026-12-20
+
+- Grup Chat member inbox: open Juno/Baxter/Pepper/Merlin/Pax subthreads to see who chats or assigns each member, with sender/direction/search filters; main sidebar folds to an icon rail to widen the chat area.
+
+## 2.1.1-beta.9 — 2026-12-20
+
+- Grup Chat blueprint: @all calls every member, Bekukan Grup stops all tasks, per-group drafts, deduplication and loop budget, work items with evidence gate, Papan Kendala, artifacts/patch attachments, structured handoff context, and a dominant timeline with inspector tabs.
+
+## 2.1.1-beta.8 — 2026-12-20
+
+- Grup Chat fix: a quoted handoff line in Redy's instruction no longer direct-tags its target, so members no longer work twice.
+
+Installer `Muse4AI-2.1.1-beta.8-Setup-win-x64.exe` · 176.2 MB · SHA-256 `867DC0628AE77F3D5B40D921E8F92473BC786B01AB35181FCDE9EFCE35418F75`
+
+## 2.1.1-beta.7 — 2026-12-20
+
+- Grup Chat team workspace: tag employees, replies and CLAIM/Bekerja/DONE/Gagal cards return to a persistent timeline, structured handoffs between members, Papan Gotong Royong, and workflow rules.
+
+Installer `Muse4AI-2.1.1-beta.7-Setup-win-x64.exe` · 176.2 MB · SHA-256 `4E3E4A10D0BBCF2431527AC40B455BE01D702BA4D8012F8A9607ABE070D67390`
+
+## 2.1.1-beta.6 — 2026-12-20
+
+- Fork update fix: Check now follows the GitHub release redirect instead of cancelling it, and only accepts the final asset host.
+
+Installer `Muse4AI-2.1.1-beta.6-Setup-win-x64.exe` · 176.2 MB · SHA-256 `457A93873E768268CE0C249FE8AE1362524F5FFAB5191A62C4B614218D802047`
+
+## 2.1.1-beta.5 — 2026-12-20
+
+- Fork release: Server Login, Android Operator, and in-app updates directly from redyrn/muse4ai.
+
+Installer `Muse4AI-2.1.1-beta.5-Setup-win-x64.exe` · 176.2 MB · SHA-256 `063C0C96C2F56164492C5C0065B16E642138F5886C2CE64087E41AE8608F6DB3`
+
 ## 2.1.1-beta.4 — 2026-12-19
 
 - Thanks to samniu: an experimental macOS build for Apple silicon (PR #33) — an unsigned zip with an install script — and an opt-in direct connection for an account that should not use a proxy (PR #34). No account goes out without a proxy unless you add that entry in Settings › Proxy and choose it for that account.

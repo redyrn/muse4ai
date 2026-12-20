@@ -6,7 +6,7 @@ import path from "node:path";
 export type SqliteModule = typeof import("node:sqlite");
 export type Database = import("node:sqlite").DatabaseSync;
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 13;
 
 /** WAL + synchronous=NORMAL: a committed write survives the app process being killed (AC-JOB-04). */
 export const CONNECTION_PRAGMAS = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;";
@@ -257,6 +257,97 @@ ALTER TABLE employee_tasks ADD COLUMN autonomous INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE employee_tasks ADD COLUMN auto_reply_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE employee_task_turns ADD COLUMN origin TEXT NOT NULL DEFAULT 'user';
 `,
+  // Server Login / Android Operator: pairing codes and device codes are SHA-256 digests only;
+  // a paired device is an OAuth client with the operator scope, so refresh rotation/revocation
+  // reuse the existing token-family machinery.
+  10: `
+CREATE TABLE IF NOT EXISTS operator_pairings(
+  id TEXT PRIMARY KEY, user_code_sha256 TEXT NOT NULL UNIQUE, device_code_sha256 TEXT UNIQUE,
+  device_name TEXT, platform TEXT, app_version TEXT, status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  claimed_at INTEGER, decided_at INTEGER, device_id TEXT);
+CREATE INDEX IF NOT EXISTS operator_pairings_status ON operator_pairings(status, expires_at);
+CREATE TABLE IF NOT EXISTS operator_devices(
+  id TEXT PRIMARY KEY, client_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platform TEXT NOT NULL,
+  app_version TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'operator', created_at INTEGER NOT NULL,
+  last_seen_at INTEGER, revoked_at INTEGER);
+CREATE INDEX IF NOT EXISTS operator_devices_client ON operator_devices(client_id);
+`,
+  // Grup Chat Fase 1: persistent local groups/timeline; each group task links to one existing employee task.
+  11: `
+CREATE TABLE IF NOT EXISTS chat_groups(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_group_members(
+  group_id TEXT NOT NULL, employee_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
+  joined_at INTEGER NOT NULL, PRIMARY KEY(group_id, employee_id));
+CREATE INDEX IF NOT EXISTS chat_group_members_employee ON chat_group_members(employee_id);
+CREATE TABLE IF NOT EXISTS chat_group_messages(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, kind TEXT NOT NULL,
+  sender_employee_id TEXT, sender_name TEXT NOT NULL, body TEXT NOT NULL,
+  group_task_id TEXT, client_request_id TEXT UNIQUE, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_group_messages_group ON chat_group_messages(group_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_group_messages_task_result
+  ON chat_group_messages(group_task_id, kind) WHERE group_task_id IS NOT NULL AND kind IN ('employee','task');
+CREATE TABLE IF NOT EXISTS chat_group_tasks(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, message_id TEXT NOT NULL,
+  employee_id TEXT NOT NULL, employee_name TEXT NOT NULL, employee_handle TEXT NOT NULL,
+  employee_task_seq INTEGER UNIQUE, employee_task_code TEXT,
+  title TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL,
+  result_text TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL,
+  parent_group_task_id TEXT, root_group_task_id TEXT, handoff_depth INTEGER NOT NULL DEFAULT 0,
+  handoff_from_employee_id TEXT, handoff_from_name TEXT, handoff_key TEXT UNIQUE,
+  priority TEXT NOT NULL DEFAULT 'normal', blocker TEXT, follow_up_owner TEXT);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_group ON chat_group_tasks(group_id, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_parent ON chat_group_tasks(parent_group_task_id);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_employee_task ON chat_group_tasks(employee_task_seq);
+`,
+  // Blueprint penuntasan Grup Chat: frozen groups, work items, artifacts, dedup/blocker evidence.
+  12: `
+ALTER TABLE chat_groups ADD COLUMN frozen_at INTEGER;
+CREATE TABLE IF NOT EXISTS chat_group_work_items(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'planned',
+  criteria_json TEXT NOT NULL DEFAULT '[]', source_message_id TEXT UNIQUE,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, rev INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_group_work_items_group ON chat_group_work_items(group_id, created_at);
+ALTER TABLE chat_group_tasks ADD COLUMN work_item_id TEXT;
+ALTER TABLE chat_group_tasks ADD COLUMN dedup_key TEXT;
+ALTER TABLE chat_group_tasks ADD COLUMN blocker_resolved_at INTEGER;
+ALTER TABLE chat_group_tasks ADD COLUMN blocker_evidence TEXT;
+CREATE INDEX IF NOT EXISTS chat_group_tasks_work_item ON chat_group_tasks(work_item_id);
+CREATE INDEX IF NOT EXISTS chat_group_tasks_dedup ON chat_group_tasks(group_id, dedup_key, created_at);
+CREATE TABLE IF NOT EXISTS chat_group_artifacts(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
+  name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'report', content TEXT NOT NULL,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_group_artifacts_group ON chat_group_artifacts(group_id, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_artifacts_work ON chat_group_artifacts(work_item_id, kind);
+`,
+  // Multica Fase 1 (clean-room): work-item owner, decision inbox, steer queue.
+  // A steered task replies again in the same employee conversation, so the old
+  // one-result-per-task unique index gives way to per-turn client_request_id dedup.
+  13: `
+ALTER TABLE chat_group_work_items ADD COLUMN owner_employee_id TEXT;
+ALTER TABLE chat_group_tasks ADD COLUMN last_result_turn INTEGER;
+DROP INDEX IF EXISTS chat_group_messages_task_result;
+CREATE INDEX IF NOT EXISTS chat_group_messages_task ON chat_group_messages(group_task_id, kind);
+CREATE TABLE IF NOT EXISTS chat_group_decisions(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
+  kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open', critical INTEGER NOT NULL DEFAULT 0,
+  priority TEXT NOT NULL DEFAULT 'normal', dedup_key TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL, resolved_at INTEGER, evidence TEXT);
+CREATE INDEX IF NOT EXISTS chat_group_decisions_group ON chat_group_decisions(group_id, status, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_decisions_work ON chat_group_decisions(work_item_id, status);
+CREATE TABLE IF NOT EXISTS chat_group_steers(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT NOT NULL,
+  text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+  client_request_id TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL, delivered_at INTEGER, error TEXT);
+CREATE INDEX IF NOT EXISTS chat_group_steers_task ON chat_group_steers(group_task_id, status, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_steers_group ON chat_group_steers(group_id, created_at);
+`,
 };
 
 export interface OpenResult {
@@ -344,6 +435,14 @@ export function openDatabase(
       if (!sql) throw new Error(`Thiếu bước nâng dữ liệu v${v}`);
       db.exec("BEGIN IMMEDIATE");
       db.exec(sql);
+      if (v === 10 && current > 0) {
+        // Server Login is on/LAN only for a genuinely fresh store. A pre-v10 store that never
+        // saved these rows was relying on the old off/local defaults, so persist those legacy
+        // values instead of silently widening its network surface during upgrade.
+        db.exec(`INSERT OR IGNORE INTO settings(key, value) VALUES
+          ('apiEnabled', 'false'),
+          ('apiAccess', '"local"')`);
+      }
       db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(v));
       db.exec("COMMIT");
     }

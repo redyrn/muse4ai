@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android network security config tidak bisa membatasi cleartext per rentang
+  CIDR (hanya per hostname/IP persis), sedangkan alamat Tailscale/LAN PC
+  berubah-ubah. Karena itu cleartext diizinkan di level platform, TETAPI
+  aplikasi memvalidasi setiap base URL sebelum request pertama:
+  HTTP hanya untuk loopback / privat / CGNAT (100.64.0.0/10) / .local,
+  HTTP publik selalu ditolak (lihat core/UrlPolicy.kt + unit test).
+  HTTPS diizinkan untuk host apa pun dengan sertifikat valid bawaan sistem;
+  tidak ada trust-all certificate.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -115,7 +115,7 @@ export const STAFF_TOOLS: StaffToolDef[] = [
   {
     name: "employee_get",
     title: "Get one Muse employee",
-    description: "One employee by handle, id or name: status, open and running tasks, last backup. With the staff permission also the account it works on, its skills and what its profile holds.",
+    description: "One employee by handle, id or name: status, open and running tasks, last backup. With the operator or staff permission also the account it works on, its skills and what its profile holds.",
     inputSchema: obj({ employee: EMP }, ["employee"]),
     outputSchema: out,
     annotations: RO,
@@ -168,7 +168,7 @@ export const STAFF_TOOLS: StaffToolDef[] = [
   {
     name: "task_get",
     title: "Get a task",
-    description: "A task with every turn (what was asked, Muse's answer, returned files with download links) and its log. A key sees only the tasks it gave; the staff permission sees all.",
+    description: "A task with every turn (what was asked, Muse's answer, returned files with download links) and its log. A key sees only the tasks it gave; the operator or staff permission sees all.",
     inputSchema: obj({ task: TASK }, ["task"]),
     outputSchema: out,
     annotations: RO,

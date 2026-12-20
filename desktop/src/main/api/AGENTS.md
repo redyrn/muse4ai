@@ -1,7 +1,7 @@
 # Agent API and remote access — rules
 
 ## Agent API and remote access
-- REST `/v1` + MCP `/mcp` are served by the main process, off by default and loopback-only unless the user picks a sharing mode, calling the same coordinator/services as IPC, so there is no second write path.
+- REST `/v1` + MCP `/mcp` are served by the main process. Server Login defaults on for a fresh store, private-network only (LAN/Tailscale, port 47821); public tunnel/domain stay off, and saved settings are never forced on upgrade. It calls the same coordinator/services as IPC, so there is no second write path.
 - API keys are stored only as SHA-256 and each key sees only its own jobs; the named-tunnel token lives only in the encrypted vault and reaches `cloudflared` via environment, never argv, config files or logs.
 - Helper binaries (`cloudflared`, Caddy) are downloaded on first use, pinned by SHA-256 and re-verified before every start; a leftover is stopped only when both PID and executable path match the app's copy.
 - Remote access is three independent units — loopback API, tunnel, domain HTTPS proxy — applied and monitored separately on the same queue, so one failing never stops the others and agents fall back with the same `Idempotency-Key`; the app never edits DNS or firewall settings.
@@ -14,6 +14,6 @@
 ## Employees and tasks (Build 4.0)
 - Every employee/task operation is one method of `StaffApi` (`staff.ts`), called by both the REST route and the MCP tool with the caller's `KeyCtx`; the method itself checks the permission and whose task it is, because a rule kept in a route or a tool is missed by the other transport.
 - A route added to `server.ts` must be described in `shared/api/openapiStaff.ts` and a tool in `shared/api/staffTools.ts` (a test compares both lists with what the server answers), because agents discover the API only from those two.
-- Permissions are ordered `read ⊂ generate ⊂ staff` in `shared/api/scope.ts`; account names, profile file contents and the ZIP are returned only to `staff`, and `tools/list` shows a caller only the tools it may call, because an agent given a task must not learn which account works for an employee.
-- A connected app gets `staff` only when the user ticks its own box on the consent page (never pre-ticked, never part of the plain list), and a refresh can never widen what was granted, because a hurried “Approve” must not hand over every employee's memory.
+- Permissions are ordered `read ⊂ generate ⊂ operator ⊂ staff` in `shared/api/scope.ts`; operator (paired Server Login device) sees/works every task, downloads task results and reads sanitized account status, while profile file contents, employee/account management and the ZIP stay `staff`-only. `tools/list` shows a caller only the tools it may call.
+- A connected app gets `operator` or `staff` only when the user ticks its own box on the consent page (never pre-ticked, never part of the plain list), and a refresh can never widen what was granted. Operator devices instead pair with a hash-only one-time user code and are approved/denied/revoked only from the local Windows UI/IPC; their refresh tokens reuse the OAuth family rotation/reuse-revocation machinery.
 - A signed ZIP link names the key (or app) that made it and is checked against that key on every use, because a link must die when its key is revoked.

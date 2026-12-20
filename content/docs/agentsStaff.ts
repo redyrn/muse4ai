@@ -12,10 +12,11 @@ const HOST = `127.0.0.1:${FACTS.apiDefaultPort}`;
 /** A cell that reads the same in both languages (a route, a tool name). */
 const same = (v: string): L => ({ en: v, vi: v, zh: v });
 
-/** The three permissions as Settings › API & agent names them. */
+/** The four permissions as Settings › API & agent names them. */
 export const SCOPE_LABEL: Record<StaffOperation["scope"], L> = {
   read: { en: "View status only", vi: "Chỉ xem tình trạng", zh: "仅查看状态" },
   generate: { en: "Create and cancel", vi: "Tạo và huỷ", zh: "创建与取消" },
+  operator: { en: "Operate employees", vi: "Điều hành nhân viên", zh: "操作员工" },
   staff: { en: "Manage employees", vi: "Quản lý nhân viên", zh: "管理员工" },
 };
 

@@ -6,6 +6,9 @@ import {
   OAUTH_CODE_TTL_S,
   OAUTH_CONSENT_TTL_S,
   OAUTH_CONSENT_TRIES_MAX,
+  DEVICE_PAIRING_TTL_S,
+  DEVICE_PAIRING_TRIES_MAX,
+  DEVICE_POLL_INTERVAL_S,
   OAUTH_REFRESH_GRACE_S,
   OAUTH_REFRESH_TTL_S,
   apiScopeOf,
@@ -27,7 +30,7 @@ import { tl, type Locale } from "../../../shared/i18n";
 import type { KeyCtx } from "../service";
 import { signAccessToken, verifyAccessToken, type AccessClaims } from "./jwt";
 import type { KeyPair } from "./keys";
-import type { OAuthClientRow, OAuthConsentRow, OAuthStore } from "./store";
+import type { OAuthClientRow, OAuthConsentRow, OAuthStore, OperatorDeviceRow, OperatorPairingRow } from "./store";
 
 // The authorization server (spec rev 8 R131–R141): dynamic registration, authorization code + PKCE, rotating
 // refresh tokens, and one gate that is ours — an approval only happens when the six-digit code shown in the
@@ -62,7 +65,10 @@ export interface TokenResult {
   expires_in: number;
   refresh_token: string;
   scope: string;
+  device_id?: string;
 }
+export interface OperatorPairingView { id:string; status:"pending_claim"|"pending_approval"; deviceName:string|null; platform:string|null; appVersion:string|null; expiresAt:number; attemptsLeft:number; }
+export interface OperatorDeviceView { id:string; name:string; platform:string; appVersion:string; scope:"operator"; createdAt:number; lastSeenAt:number|null; revokedAt:number|null; }
 
 export interface ConsentView {
   id: string;
@@ -84,8 +90,10 @@ export interface ClientView {
 }
 
 const GRANTS_ALLOWED = new Set(["authorization_code", "refresh_token"]);
+const OPERATOR_PAIRING_ACTIVE_MAX = 8;
 
 export class OAuthService {
+  private deviceTouchedAt = new Map<string, number>();
   constructor(
     private d: {
       store: OAuthStore;
@@ -216,7 +224,7 @@ export class OAuthService {
     pairing: string | null,
     locale: Locale,
     /** Build 4.0 AC-API-04 — `staff` is granted only when the user ticked its own box on the page. */
-    grant: { staff?: boolean } = {},
+    grant: { staff?: boolean; operator?: boolean } = {},
   ): { redirect: string; decision: "approve" | "deny" } {
     const now = this.d.now();
     const consent = this.d.store.getConsent(consentId);
@@ -247,7 +255,7 @@ export class OAuthService {
     if (!this.d.store.decideConsent(consent.id, "approve", now)) bad(400, "invalid_request", "Yêu cầu kết nối này đã được trả lời");
     this.d.onChange?.();
     const code = opaque(32);
-    const granted = consent.scope.filter((s) => s !== "staff" || grant.staff === true);
+    const granted = consent.scope.filter((s) => (s !== "staff" || grant.staff === true) && (s !== "operator" || grant.operator === true || grant.staff === true));
     this.d.store.insertCode({
       id: `ac_${opaque(10)}`,
       clientId: consent.clientId,
@@ -312,7 +320,9 @@ export class OAuthService {
     if (row.revokedAt !== null) bad(400, "invalid_grant", "Kết nối này đã bị thu hồi trong Muse4AI");
     const client = this.d.store.getClient(row.clientId);
     if (!client || client.revokedAt !== null) bad(400, "invalid_grant", "Ứng dụng không quen");
-    if (form.client_id && form.client_id !== row.clientId) bad(400, "invalid_grant", "Refresh token này thuộc ứng dụng khác");
+    const device = this.d.store.deviceByClient(row.clientId);
+    if (device?.revokedAt !== null && device) bad(400, "invalid_grant", "Thiết bị này đã bị thu hồi trong Muse4AI");
+    if (form.client_id && form.client_id !== row.clientId && form.client_id !== device?.id) bad(400, "invalid_grant", "Refresh token này thuộc ứng dụng khác");
     if (row.expiresAt <= now) bad(400, "invalid_grant", "Kết nối này im lặng quá lâu — hãy kết nối lại");
     // A token already rotated and used again past its grace window means the family leaked: kill the approval.
     if (row.replacedAt !== null && now - row.replacedAt > OAUTH_REFRESH_GRACE_S * 1000) {
@@ -357,6 +367,7 @@ export class OAuthService {
       expires_in: OAUTH_ACCESS_TTL_S,
       refresh_token: refresh,
       scope: scopeText(scope),
+      ...(this.d.store.deviceByClient(clientId) ? { device_id: this.d.store.deviceByClient(clientId)!.id } : {}),
     };
   }
 
@@ -392,6 +403,9 @@ export class OAuthService {
     if (!row || row.revokedAt !== null) return null;
     const client = this.d.store.getClient(v.claims.client_id);
     if (!client || client.revokedAt !== null) return null;
+    const device = this.d.store.deviceByClient(client.id);
+    if (device?.revokedAt !== null && device) return null;
+    if (device && now - (this.deviceTouchedAt.get(device.id) ?? 0) > 60_000) { this.deviceTouchedAt.set(device.id, now); this.d.store.touchDevice(device.id, now); }
     return { id: client.id, name: client.name, scope: apiScopeOf(row.scope), oauth: true };
   }
 
@@ -402,6 +416,8 @@ export class OAuthService {
   subject(clientId: string, now = this.d.now()): { scope: ApiScope } | null {
     const client = this.d.store.getClient(clientId);
     if (!client || client.revokedAt !== null) return null;
+    const device = this.d.store.deviceByClient(clientId);
+    if (device?.revokedAt !== null && device) return null;
     const live = this.d.store.activeTokensForClient(clientId).filter((t) => t.expiresAt > now);
     if (!live.length) return null;
     return { scope: apiScopeOf(live.flatMap((t) => t.scope)) };
@@ -424,7 +440,7 @@ export class OAuthService {
   clients(now = this.d.now()): ClientView[] {
     const out: ClientView[] = [];
     for (const c of this.d.store.listClients()) {
-      if (c.revokedAt !== null) continue;
+      if (c.revokedAt !== null || this.d.store.deviceByClient(c.id)) continue;
       const live = this.d.store.activeTokensForClient(c.id).filter((t2) => t2.expiresAt > now);
       if (!live.length) continue;
       out.push({
@@ -440,11 +456,107 @@ export class OAuthService {
   }
 
   revokeClient(id: string, now = this.d.now()): boolean {
+    const device = this.d.store.deviceByClient(id);
+    if (device) this.d.store.revokeDevice(device.id, now);
     const ok = this.d.store.revokeClient(id, now);
     if (!ok) return false;
     this.d.store.revokeClientTokens(id, now);
     this.d.log("info", "oauth app removed", { clientId: id });
     return true;
+  }
+
+
+  // ---------------------------------------------------------------- Server Login operator pairing
+  createOperatorPairing(now = this.d.now()): { pairingId: string; userCode: string; expiresAt: number } {
+    const activePairings = this.d.store.listPairings(now).filter((p) => p.status === "pending_claim" || p.status === "pending_approval");
+    if (activePairings.length >= OPERATOR_PAIRING_ACTIVE_MAX) {
+      bad(429, "too_many_pairings", `Đã đạt giới hạn ${OPERATOR_PAIRING_ACTIVE_MAX} yêu cầu ghép thiết bị aktif`);
+    }
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let userCode = "";
+    while (userCode.length < 8) for (const b of Buffer.from(opaque(16), "base64url")) { if (b < 248) userCode += alphabet[b % alphabet.length]; if (userCode.length === 8) break; }
+    const id = `pair_${opaque(12)}`;
+    const expiresAt = now + DEVICE_PAIRING_TTL_S * 1000;
+    this.d.store.insertPairing({ id, userCodeSha256: digest(userCode), now, expiresAt });
+    this.d.onChange?.();
+    this.d.log("info", "operator pairing created", { pairingId: id });
+    return { pairingId: id, userCode, expiresAt };
+  }
+  operatorPairings(now = this.d.now()): OperatorPairingView[] {
+    return this.d.store.listPairings(now).map((p) => ({ id:p.id, status:p.status as OperatorPairingView["status"], deviceName:p.deviceName, platform:p.platform, appVersion:p.appVersion, expiresAt:p.expiresAt, attemptsLeft:Math.max(0,DEVICE_PAIRING_TRIES_MAX-p.attempts) }));
+  }
+  operatorDevices(): OperatorDeviceView[] {
+    return this.d.store.listDevices().map((d) => ({ id:d.id,name:d.name,platform:d.platform,appVersion:d.appVersion,scope:"operator",createdAt:d.createdAt,lastSeenAt:d.lastSeenAt,revokedAt:d.revokedAt }));
+  }
+  claimOperatorDevice(body: unknown): Record<string, unknown> {
+    const o = (body ?? {}) as Record<string, unknown>;
+    const userCode = typeof o.user_code === "string" ? o.user_code.replace(/[^A-Za-z0-9]/g, "").toUpperCase() : "";
+    const deviceName = cleanClientName(typeof o.device_name === "string" ? o.device_name : null);
+    const platform = (typeof o.platform === "string" ? o.platform : "android").replace(/[^\w .-]/g, "").slice(0, 40) || "android";
+    const appVersion = (typeof o.app_version === "string" ? o.app_version : "").replace(/[^\w.+-]/g, "").slice(0, 40);
+    const now = this.d.now();
+    const row = userCode ? this.d.store.pairingByUserCode(digest(userCode)) : null;
+    if (!row || row.status !== "pending_claim" || row.expiresAt <= now) {
+      const active = this.d.store.activePairing(now);
+      if (active) {
+        const attempts = this.d.store.bumpPairingAttempts(active.id);
+        if (attempts >= DEVICE_PAIRING_TRIES_MAX) this.d.store.decidePairing(active.id, "denied", now);
+        this.d.onChange?.();
+      }
+      bad(400, "invalid_user_code", "Mã ghép thiết bị không đúng hoặc đã hết hạn");
+    }
+    const deviceCode = opaque(32);
+    if (!this.d.store.claimPairing(row!.id, { deviceCodeSha256: digest(deviceCode), deviceName, platform, appVersion, now })) bad(400, "invalid_user_code", "Mã ghép thiết bị không đúng hoặc đã hết hạn");
+    this.d.onChange?.();
+    this.d.log("info", "operator device claimed", { pairingId: row!.id, platform });
+    return { device_code: deviceCode, expires_in: Math.max(1, Math.floor((row!.expiresAt - now) / 1000)), interval: DEVICE_POLL_INTERVAL_S, status: "pending_approval" };
+  }
+  approveOperatorPairing(id: string, now = this.d.now()): boolean {
+    const row = this.d.store.getPairing(id);
+    if (!row || row.status !== "pending_approval" || row.expiresAt <= now) return false;
+    const clientId = `oc_${opaque(12)}`;
+    const deviceId = `dev_${opaque(12)}`;
+    const name = row.deviceName || "Android Operator";
+    const ok = this.d.store.approvePairingAtomic(id, { id: clientId, name, now }, { id: deviceId, clientId, name, platform: row.platform || "android", appVersion: row.appVersion || "", now });
+    this.d.onChange?.();
+    this.d.log("info", "operator device approved", { pairingId: id, deviceId });
+    return ok;
+  }
+  denyOperatorPairing(id: string, now = this.d.now()): boolean {
+    const ok = this.d.store.decidePairing(id, "denied", now);
+    if (ok) this.d.onChange?.();
+    return ok;
+  }
+  revokeOperatorDevice(id: string, now = this.d.now()): boolean {
+    const device = this.d.store.getDevice(id);
+    if (!device) return false;
+    const ok = this.d.store.revokeDevice(id, now);
+    this.d.store.revokeClient(device.clientId, now);
+    this.d.store.revokeClientTokens(device.clientId, now);
+    this.d.onChange?.();
+    this.d.log("info", "operator device revoked", { deviceId: id });
+    return ok;
+  }
+  operatorDeviceToken(body: unknown, base: string): TokenResult {
+    const o = (body ?? {}) as Record<string, unknown>;
+    const deviceCode = typeof o.device_code === "string" ? o.device_code : "";
+    const now = this.d.now();
+    const row = deviceCode ? this.d.store.pairingByDeviceCode(digest(deviceCode)) : null;
+    if (!row) bad(400, "invalid_device_code", "Mã thiết bị không đúng");
+    const tokenDeadline = row!.status === "approved" && row!.decidedAt ? row!.decidedAt + DEVICE_PAIRING_TTL_S * 1000 : row!.expiresAt;
+    if (tokenDeadline <= now) bad(400, "expired_token", "Yêu cầu ghép thiết bị đã hết hạn");
+    if (row!.status === "pending_approval" || row!.status === "pending_claim") {
+      const e = new OAuthError(428, "authorization_pending", "Đang chờ phê duyệt trên máy Windows");
+      throw e;
+    }
+    if (row!.status === "denied") bad(400, "access_denied", "Yêu cầu ghép thiết bị đã bị từ chối");
+    if (row!.status !== "approved" || !row!.deviceId) bad(400, "invalid_device_code", "Mã thiết bị không còn dùng được");
+    const device = this.d.store.getDevice(row!.deviceId!);
+    if (!device || device.revokedAt !== null) bad(400, "access_denied", "Thiết bị này đã bị thu hồi trong Muse4AI");
+    if (!this.d.store.decidePairing(row!.id, "consumed", now, device!.id)) bad(400, "invalid_device_code", "Mã thiết bị không còn dùng được");
+    this.d.store.touchClient(device!.clientId, now);
+    this.d.store.touchDevice(device!.id, now);
+    return this.issue(["operator"], device!.clientId, undefined, base, now);
   }
 
   prune(now = this.d.now()): number {

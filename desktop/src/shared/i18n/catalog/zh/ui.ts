@@ -4,6 +4,8 @@ import type { Catalog } from "../../index";
 // 键是越南语原文（含 {placeholders}）；中文不使用英文复数语法。
 
 export default {
+  "Grup": "群组",
+  "Grup@@nav": "群组",
   // 越南语借用英文词，中文需单独译出。
   "Studio": "工作室",
   "Proxy": "代理",
@@ -27,6 +29,8 @@ export default {
   "Đang chờ tài khoản": "等待账号",
   // renderer/components/Chrome.tsx
   "Điều hướng chính": "主导航",
+  "Thu gọn thanh bên": "折叠侧边栏",
+  "Mở thanh bên": "展开侧边栏",
   "{badge} lượt chưa xong": "{badge} 个未完成任务",
   "Có lượt cần anh xem": "有任务需要你查看",
   "Tài khoản": "账号",

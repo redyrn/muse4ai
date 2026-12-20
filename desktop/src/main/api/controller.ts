@@ -17,6 +17,7 @@ import { t } from "../../shared/i18n";
 import type { JobRow, Repo } from "../repo";
 import type { Services } from "../services";
 import { CaddyManager, type CaddyDeps } from "./caddy";
+import { portFree } from "./childProc";
 import { DomainMonitor, makeHttpsProbe, makePublicIpLookup, type DomainMonitorDeps } from "./domainCheck";
 import { McpHandler } from "./mcp";
 import { OAuthHttp } from "./oauth/http";
@@ -91,6 +92,7 @@ export class ApiController {
   /** Fires when the oldest waiting connection request runs out, so the window drops it without another event. */
   private expiryTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private startedAt = Date.now();
 
   constructor(private d: ApiControllerDeps) {
     this.store = new ApiStore(d.repo.db);
@@ -130,6 +132,8 @@ export class ApiController {
           employees: d.staff.employees,
           tasks: d.staff.tasks,
           accounts: () => d.coord.accounts(),
+          proxies: () => d.repo.listProxies(),
+          serverInfo: () => ({ id: this.instanceId, name: os.hostname(), version: d.version, startedAt: this.startedAt }),
           asset: (id) => d.repo.getAsset(id),
           now: () => this.now(),
           signingSecret: () => this.signingSecret(),
@@ -345,6 +349,16 @@ export class ApiController {
   private async listen(host: string, port: number): Promise<string | null> {
     this.suggestedPort = null;
     try {
+      // Windows can bind ::/0.0.0.0 beside another program's specific-address listener. Check every
+      // local address first so Server Login reports the conflict instead of silently sharing the port.
+      if (host === "::" || host === "0.0.0.0") {
+        const free = await portFree(port);
+        if (free !== true) {
+          const e = new Error(`port ${port} is not available`) as NodeJS.ErrnoException;
+          e.code = free === "denied" ? "EACCES" : "EADDRINUSE";
+          throw e;
+        }
+      }
       await this.server.listen(host, port);
       this.d.log("info", "api", "listening", { host, port });
       return null;
@@ -488,6 +502,24 @@ export class ApiController {
     return this.status();
   }
 
+  createOperatorPairing(): { pairingId: string; userCode: string; expiresAt: number; addresses: string[] } {
+    const out = this.oauth.createOperatorPairing();
+    const st = this.status();
+    return { ...out, addresses: st.lanUrls.length ? st.lanUrls : st.localUrl ? [st.localUrl] : [] };
+  }
+  approveOperatorPairing(id: string): ApiStatus {
+    if (!this.oauth.approveOperatorPairing(id)) throw new CommandError("Yêu cầu ghép thiết bị không còn chờ phê duyệt");
+    return this.status();
+  }
+  denyOperatorPairing(id: string): ApiStatus {
+    if (!this.oauth.denyOperatorPairing(id)) throw new CommandError("Yêu cầu ghép thiết bị không còn chờ phê duyệt");
+    return this.status();
+  }
+  revokeOperatorDevice(id: string): ApiStatus {
+    if (!this.oauth.revokeOperatorDevice(id)) throw new CommandError("Thiết bị không còn hoặc đã thu hồi");
+    return this.status();
+  }
+
   requestLog(limit = 50): ApiRequestLog[] {
     return this.store.recentRequests(Math.max(1, Math.min(200, limit)));
   }
@@ -599,6 +631,7 @@ export class ApiController {
       port: s.apiPort,
       access: s.apiAccess,
       listening: !!addr,
+      listeningHost: addr?.host ?? null,
       localUrl,
       lanUrls,
       error: s.apiEnabled ? this.listenError : null,
@@ -609,6 +642,7 @@ export class ApiController {
       urls: agentUrls({ domain: domain.state === "off" ? null : { enabled: true, host: domain.host, online: domain.state === "online" }, tunnel, lanUrls, localUrl }),
       keys: this.store.listKeys().map(keyView),
       oauth: { pending: this.oauth.pending(), clients: this.oauth.clients() },
+      operator: { pairings: this.oauth.operatorPairings(), devices: this.oauth.operatorDevices() },
     };
   }
 
@@ -620,6 +654,7 @@ export class ApiController {
       access: st.access,
       port: st.port,
       listening: st.listening,
+      listeningHost: st.listeningHost,
       error: st.error,
       tunnel: { state: st.tunnel.state, error: st.tunnel.error, attempt: st.tunnel.attempt, url: st.tunnel.url ? st.tunnel.url.replace(/^https:\/\/[^.]+/, "https://•••") : null, hasToken: st.tunnel.hasToken },
       // AC-DOM-18 — domain and public IP masked; step details (may contain IPs) left out.
@@ -639,6 +674,8 @@ export class ApiController {
       // Counts only: names, hosts and confirmation codes stay out of the bundle.
       oauthApps: st.oauth.clients.length,
       oauthPending: st.oauth.pending.length,
+      operatorDevices: st.operator.devices.filter((d) => !d.revokedAt).length,
+      operatorPairings: st.operator.pairings.length,
       waitsInFlight: this.service.waitsInFlight(),
     };
   }
@@ -649,7 +686,7 @@ export class ApiController {
     try {
       const st = this.status();
       this.d.emit("api", st);
-      this.armExpiry(st.oauth.pending.map((p) => p.expiresAt));
+      this.armExpiry([...st.oauth.pending.map((p) => p.expiresAt), ...st.operator.pairings.map((p) => p.expiresAt)]);
     } catch (e) {
       // The store can already be closed while the app exits.
       this.d.log("warn", "api", "status event skipped", { error: String(e) });
@@ -682,11 +719,16 @@ export class ApiController {
 /** First port after `from` (up to 50 tries) that this machine lets us open on `host`; null when none is free. */
 export async function findFreePort(host: string, from: number, tries = 50): Promise<number | null> {
   for (let p = from + 1; p <= Math.min(API_PORT_MAX, from + tries); p++) {
-    const free = await new Promise<boolean>((resolve) => {
-      const srv = net.createServer();
-      srv.once("error", () => resolve(false));
-      srv.listen({ host, port: p, exclusive: true }, () => srv.close(() => resolve(true)));
-    });
+    // A LAN suggestion must be free on every local address, not merely bindable as a wildcard beside
+    // a specific-address listener on Windows. Local-only mode only needs its loopback address.
+    const free =
+      host === "::" || host === "0.0.0.0"
+        ? (await portFree(p)) === true
+        : await new Promise<boolean>((resolve) => {
+            const srv = net.createServer();
+            srv.once("error", () => resolve(false));
+            srv.listen({ host, port: p, exclusive: true }, () => srv.close(() => resolve(true)));
+          });
     if (free) return p;
   }
   return null;
