@@ -47,7 +47,7 @@ export interface UpdaterDeps {
   /** Store schema this build opens (db.ts SCHEMA_VERSION). */
   schema: number;
   manifestUrl: string;
-  fetch(url: string, init: { signal: AbortSignal; headers: Record<string, string>; redirect?: "manual" }): Promise<Response>;
+  fetch(url: string, init: { signal: AbortSignal; headers: Record<string, string> }): Promise<Response>;
   /** `%LOCALAPPDATA%\MuseStudio\updates`. */
   updatesDir: string;
   /** `%APPDATA%\MuseStudio` — versions.json lives next to the store (AC-RBK-01). */
@@ -201,23 +201,17 @@ export class Updater {
     this.d.emit(this.status());
   }
 
-  /** Follow at most three redirects, and only to hosts the update rules allow for this exact starting URL. */
+  /**
+   * Electron net.fetch cancels a redirect when redirect:"manual" is requested, so let Chromium follow it and
+   * validate the final URL instead. GitHub release assets may land only on GitHub's signed asset hosts; any
+   * other starting URL must stay on its own origin. Downloads are additionally size + SHA-256 verified.
+   */
   private async fetchAllowed(url: string, signal: AbortSignal, headers: Record<string, string>): Promise<Response> {
-    let current = url;
-    for (let hop = 0; hop <= 3; hop++) {
-      const res = await this.d.fetch(current, { signal, headers, redirect: "manual" });
-      if (![301, 302, 303, 307, 308].includes(res.status)) {
-        // Test doubles and some fetch implementations follow redirects themselves; refuse a final URL elsewhere.
-        if (res.url && res.url !== current && !isAllowedUpdateRedirect(current, res.url)) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
-        return res;
-      }
-      const location = res.headers.get("location");
-      if (!location) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
-      const next = new URL(location, current).toString();
-      if (!isAllowedUpdateRedirect(current, next)) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
-      current = next;
+    const res = await this.d.fetch(url, { signal, headers });
+    if (res.url && res.url !== url && !isAllowedUpdateRedirect(url, res.url)) {
+      throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
     }
-    throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+    return res;
   }
 
   /** AC-UPD-02 — first automatic check a minute after the first frame, then every 12 hours (only while the switch is on). */
