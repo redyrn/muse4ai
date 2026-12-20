@@ -5,7 +5,7 @@ Jetpack Compose + Material 3, single-activity, UI Bahasa Indonesia,
 bukan WebView.
 
 - `applicationId`: `id.redy.muse4ai.operator`
-- `versionName`: `0.2.0` (versionCode 2)
+- `versionName`: `0.3.0` (versionCode 3)
 - minSdk 29 (Android 10), target/compile SDK 34
 - Target ukuran APK: ≤ 25 MB (dijaga gate di CI)
 
@@ -19,6 +19,70 @@ bukan kunci rilis stabil Redy. Artinya:
   sama; APK rilis bertanda tangan stabil nanti mungkin harus install
   ulang (pairing ulang), karena tanda tangannya beda.
 - Jangan distribusikan APK debug ini sebagai rilis resmi.
+
+## Update langsung (Cek Update)
+
+Kartu **Update aplikasi** ada di tab Karyawan dan di layar pairing:
+
+1. **Cek Update** mengambil manifest
+   `https://github.com/redyrn/muse4ai/releases/latest/download/latest.json`
+   (skema `{version, date, page, notes:[{en,vi}], windows:{...},
+   android:{version, versionCode, url, sha256, bytes}}`; bagian windows
+   diabaikan Android, notes `en` didahulukan lalu `vi`).
+2. Kartu menampilkan versi sekarang/terbaru, tanggal, catatan, dan status.
+   Update hanya ditawarkan bila `versionCode` **dan** `version` sama-sama
+   lebih baru; downgrade/tidak konsisten ditolak, rilis tanpa bagian
+   `android` dilaporkan apa adanya.
+3. **Unduh & pasang** mengunduh APK ke cache internal aplikasi dengan
+   progress, lalu memverifikasi ukuran persis + SHA-256 dari manifest.
+   Gagal verifikasi = file dihapus, update dibatalkan. Pairing/data tidak
+   dihapus; pemasangan menimpa aplikasi lewat installer resmi Android
+   (FileProvider + `ACTION_VIEW`
+   `application/vnd.android.package-archive`).
+4. Bila izin "install unknown apps" untuk aplikasi ini belum diberikan,
+   kartu mengarahkan ke Settings (`ACTION_MANAGE_UNKNOWN_APP_SOURCES`);
+   sesudah izin diberikan, tekan **Pasang sekarang**.
+
+Keamanan unduhan (`core/UpdateCore.kt` + `data/UpdateClient.kt`, ada unit
+test-nya):
+
+- Hanya HTTPS. URL APK wajib persis host `github.com` path
+  `/redyrn/muse4ai/releases/download/<tag>/<file>.apk` (tag Android boleh
+  sama dengan release Windows), tanpa query/fragment/userinfo/port aneh;
+  halaman rilis wajib `/redyrn/muse4ai/releases/...`.
+- Redirect diikuti manual maks 5 dan setiap tujuan divalidasi: hanya
+  `github.com`, `objects.githubusercontent.com`, atau
+  `release-assets.githubusercontent.com`; kembali ke `github.com` harus
+  tetap pola download rilis repo ini.
+- Batas ukuran: manifest ≤ 256 KiB, APK ≤ 100 MiB (gate APK sendiri
+  ≤ 25 MB); unduhan melebihi `bytes` manifest langsung dibatalkan.
+
+## Signing rilis stabil
+
+Supaya update bisa menimpa tanpa uninstall/pairing ulang, APK rilis harus
+selalu ditandatangani kunci yang sama. Konfigurasinya di
+`app/build.gradle.kts`, nilainya **tidak pernah** ditulis di repo:
+
+| Environment / CI secret | Gradle property lokal (mis. `~/.gradle/gradle.properties`) |
+| --- | --- |
+| `ANDROID_KEYSTORE_PATH` | `muse4ai.keystorePath` |
+| `ANDROID_KEYSTORE_PASSWORD` | `muse4ai.keystorePassword` |
+| `ANDROID_KEY_ALIAS` | `muse4ai.keyAlias` |
+| `ANDROID_KEY_PASSWORD` | `muse4ai.keyPassword` |
+
+Di CI, keystore biasanya disimpan sebagai secret base64
+`ANDROID_KEYSTORE_BASE64`, di-decode workflow ke file sementara, lalu
+`ANDROID_KEYSTORE_PATH` menunjuk file itu. Aturan gerbangnya:
+
+- Keempat nilai ada → `assembleRelease`/`bundleRelease` ditandatangani
+  kunci stabil tersebut (V1+V2).
+- Sebagian ada → build gagal menyebut nama yang kurang (tanpa nilai).
+- Tidak ada sama sekali → `assembleRelease`/`bundleRelease` **gagal**
+  dengan pesan jelas. Rilis tidak pernah diam-diam memakai kunci debug;
+  kunci debug hanya untuk `assembleDebug`.
+- Kunci/keystore tidak dibuat atau di-commit dari repo ini. Kehilangan
+  kunci stabil = update menimpa berhenti (harus uninstall + pairing
+  ulang), jadi backup keystore + password-nya di tempat aman milik Redy.
 
 ## Cara kerja
 
@@ -104,7 +168,9 @@ SHA256 + ukuran sebagai artifact. Untuk build lokal pertama tanpa
 folder `android/`.
 
 Unit test murni (tanpa emulator): validasi URL privat/publik, parser JSON,
-parsing model defensif, dan logika antrean
+parsing model defensif, logika antrean, dan update langsung (parser
+manifest, banding versi, keputusan update/downgrade/missing asset,
+allowlist host/path/redirect, checksum SHA-256)
 (`app/src/test/java/id/redy/muse4ai/operator/`).
 
 ## Belum termasuk MVP ini

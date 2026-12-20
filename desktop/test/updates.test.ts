@@ -4,6 +4,7 @@ import {
   consoleLaunchArgs,
   installerArgs,
   installerFileName,
+  isAllowedUpdateRedirect,
   isNewer,
   KNOWN_SCHEMAS,
   latestIsKept,
@@ -14,6 +15,7 @@ import {
   rollbackCheck,
   staleInstallers,
   UPDATE_LIMITS,
+  UPDATE_MANIFEST_URL,
 } from "../src/shared/updates";
 
 // Build 3.3 — update and rollback rules (Spec AC-UPD-02…08, AC-RBK-01…03).
@@ -89,6 +91,29 @@ describe("manifest check (AC-UPD-01, AC-UPD-03)", () => {
     expect(parseManifest(m, `${local}/releases/latest.json`, { loopbackHttp: true }).ok).toBe(true);
     expect(parseManifest({ ...m, url: "http://10.0.0.5/setup.exe" }, `${local}/releases/latest.json`, { loopbackHttp: true }).ok).toBe(false);
   });
+
+  it("accepts the fork GitHub Release manifest with Windows and Android assets", () => {
+    const fork = {
+      version: "2.1.1-beta.5", date: "2026-12-20",
+      page: "https://github.com/redyrn/muse4ai/releases/tag/v2.1.1-beta.5",
+      notes: [{ en: "Fork update.", vi: "Cập nhật từ fork." }],
+      windows: { url: "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.5/Muse4AI-2.1.1-beta.5-Setup-win-x64.exe", sha256: "a".repeat(64), bytes: 176_000_000 },
+      android: { version: "0.3.0", versionCode: 3, url: "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.5/Muse4AI-Android-Operator-0.3.0.apk", sha256: "b".repeat(64), bytes: 24_000_000 },
+    };
+    const r = parseManifest(fork, UPDATE_MANIFEST_URL);
+    expect(r.ok).toBe(true);
+    if (r.ok) { expect(r.manifest.url).toBe(fork.windows.url); expect(r.manifest.android?.versionCode).toBe(3); }
+    expect(parseManifest({ ...fork, windows: { ...fork.windows, url: "https://github.com/other/muse4ai/releases/download/v2.1.1-beta.5/Muse4AI-2.1.1-beta.5-Setup-win-x64.exe" } }, UPDATE_MANIFEST_URL).ok).toBe(false);
+    expect(parseManifest({ ...fork, android: { ...fork.android, url: "https://evil.example/Muse4AI-Android-Operator-0.3.0.apk" } }, UPDATE_MANIFEST_URL).ok).toBe(false);
+    expect(parseManifest({ ...fork, windows: { ...fork.windows, sha256: "bad" } }, UPDATE_MANIFEST_URL).ok).toBe(false);
+    const missing = { ...fork } as Record<string, unknown>; delete missing.windows;
+    expect(parseManifest(missing, UPDATE_MANIFEST_URL).ok).toBe(false);
+  });
+  it("only follows fork release redirects to GitHub asset hosts", () => {
+    expect(isAllowedUpdateRedirect(UPDATE_MANIFEST_URL, "https://release-assets.githubusercontent.com/github-production-release-asset/x?sig=1")).toBe(true);
+    expect(isAllowedUpdateRedirect(UPDATE_MANIFEST_URL, "https://evil.example/latest.json")).toBe(false);
+    expect(isAllowedUpdateRedirect("https://github.com/other/repo/releases/latest/download/latest.json", "https://release-assets.githubusercontent.com/x")).toBe(false);
+  });
   it("keeps the agreed limits", () => {
     expect(UPDATE_LIMITS.intervalMs).toBe(12 * 3600_000);
     expect(UPDATE_LIMITS.timeoutMs).toBe(15_000);
@@ -108,7 +133,8 @@ describe("installer files and arguments (AC-UPD-05…07)", () => {
   });
   it("runs setup silently in the app language, in the app's own folder, and reopens it", () => {
     expect(installerArgs("vi", "C:\\Users\\An Nguyen\\AppData\\Local\\Programs\\Muse4AI\\")).toEqual([
-      "/SILENT",
+      "/VERYSILENT",
+      "/SUPPRESSMSGBOXES",
       "/NORESTART",
       "/SP-",
       "/LANG=vi",

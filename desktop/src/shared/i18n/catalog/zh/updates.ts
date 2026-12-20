@@ -58,7 +58,7 @@ export default {
   "Kiểm tra ngay": "立即检查",
   "Đã cập nhật từ {from} lên {version}": "已从 {from} 更新到 {version}",
   "Tự kiểm tra bản mới": "自动检查更新",
-  "Lúc mở app và mỗi 12 giờ, app chỉ đọc một tệp nhỏ trên website Muse4AI — không gửi dữ liệu nào của bạn.": "应用打开时及每 12 小时，它只读取 Muse4AI 网站上的一个小文件 — 不会发送你的任何数据。",
+  "Lúc mở app và mỗi 12 giờ, app chỉ đọc một tệp nhỏ từ GitHub Releases của fork redyrn/muse4ai — không gửi dữ liệu nào của bạn.": "应用打开时及每 12 小时，它只从 GitHub Releases 的 redyrn/muse4ai 分叉读取一个小文件 — 不会发送你的任何数据。",
   "Còn {running} lượt đang chạy": "还有 {running} 项任务正在运行",
   "Cài ngay sẽ đóng Muse4AI. Lượt đã gửi sẽ được đối soát khi mở lại app; lượt chưa gửi vẫn nằm trong hàng chờ. Hoặc để sau, khi các lượt xong.":
     "立即安装将关闭 Muse4AI。已发送的任务会在应用重新打开时核对；尚未发送的任务仍留在队列中。或者等任务完成后再安装。",

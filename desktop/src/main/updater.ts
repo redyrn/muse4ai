@@ -5,6 +5,7 @@ import {
   consoleLaunchArgs,
   installerArgs,
   installerFileName,
+  isAllowedUpdateRedirect,
   isNewer,
   mergeVersionsRecord,
   parseManifest,
@@ -46,7 +47,7 @@ export interface UpdaterDeps {
   /** Store schema this build opens (db.ts SCHEMA_VERSION). */
   schema: number;
   manifestUrl: string;
-  fetch(url: string, init: { signal: AbortSignal; headers: Record<string, string> }): Promise<Response>;
+  fetch(url: string, init: { signal: AbortSignal; headers: Record<string, string>; redirect?: "manual" }): Promise<Response>;
   /** `%LOCALAPPDATA%\MuseStudio\updates`. */
   updatesDir: string;
   /** `%APPDATA%\MuseStudio` — versions.json lives next to the store (AC-RBK-01). */
@@ -200,6 +201,25 @@ export class Updater {
     this.d.emit(this.status());
   }
 
+  /** Follow at most three redirects, and only to hosts the update rules allow for this exact starting URL. */
+  private async fetchAllowed(url: string, signal: AbortSignal, headers: Record<string, string>): Promise<Response> {
+    let current = url;
+    for (let hop = 0; hop <= 3; hop++) {
+      const res = await this.d.fetch(current, { signal, headers, redirect: "manual" });
+      if (![301, 302, 303, 307, 308].includes(res.status)) {
+        // Test doubles and some fetch implementations follow redirects themselves; refuse a final URL elsewhere.
+        if (res.url && res.url !== current && !isAllowedUpdateRedirect(current, res.url)) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+        return res;
+      }
+      const location = res.headers.get("location");
+      if (!location) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+      const next = new URL(location, current).toString();
+      if (!isAllowedUpdateRedirect(current, next)) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+      current = next;
+    }
+    throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+  }
+
   /** AC-UPD-02 — first automatic check a minute after the first frame, then every 12 hours (only while the switch is on). */
   schedule(): void {
     const tick = () => {
@@ -228,7 +248,7 @@ export class Updater {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), UPDATE_LIMITS.timeoutMs);
     try {
-      const res = await this.d.fetch(this.d.manifestUrl, { signal: ctl.signal, headers: { Accept: "application/json", "User-Agent": `Muse4AI/${this.d.version}` } });
+      const res = await this.fetchAllowed(this.d.manifestUrl, ctl.signal, { Accept: "application/json", "User-Agent": `Muse4AI/${this.d.version}` });
       if (!res.ok) throw new UpdateError(`Website trả mã ${res.status}`, "http");
       const body = await readCapped(res, UPDATE_LIMITS.manifestMaxBytes);
       if (body === null) throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
@@ -238,7 +258,7 @@ export class Updater {
       } catch {
         throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
       }
-      const parsed = parseManifest(json, res.url || this.d.manifestUrl, { loopbackHttp: this.d.loopbackHttp });
+      const parsed = parseManifest(json, this.d.manifestUrl, { loopbackHttp: this.d.loopbackHttp });
       if (!parsed.ok) {
         this.d.log("warn", "manifest refused", { reason: parsed.reason });
         throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
@@ -322,7 +342,7 @@ export class Updater {
     try {
       fs.mkdirSync(this.d.updatesDir, { recursive: true });
       fd = fs.openSync(part, "w");
-      const res = await this.d.fetch(m.url, { signal: ctl.signal, headers: { "User-Agent": `Muse4AI/${this.d.version}` } });
+      const res = await this.fetchAllowed(m.url, ctl.signal, { "User-Agent": `Muse4AI/${this.d.version}` });
       if (!res.ok || !res.body) throw new UpdateError(`Máy chủ trả mã ${res.status}`, "http");
       const reader = res.body.getReader();
       for (;;) {

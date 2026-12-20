@@ -46,6 +46,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +80,7 @@ import id.redy.muse4ai.operator.core.ServerStatus
 import id.redy.muse4ai.operator.core.StatusTone
 import id.redy.muse4ai.operator.core.TaskFilter
 import id.redy.muse4ai.operator.core.TaskItem
+import id.redy.muse4ai.operator.core.UpdateCore
 import id.redy.muse4ai.operator.core.avatarIndex
 import id.redy.muse4ai.operator.core.initials
 import id.redy.muse4ai.operator.core.statusLabel
@@ -90,8 +92,15 @@ import id.redy.muse4ai.operator.data.ApiException
 import id.redy.muse4ai.operator.data.PollResult
 import id.redy.muse4ai.operator.data.SecureStore
 import id.redy.muse4ai.operator.data.Session
+import id.redy.muse4ai.operator.data.UpdateClient
+import id.redy.muse4ai.operator.data.UpdateException
+import id.redy.muse4ai.operator.data.canInstallPackages
+import id.redy.muse4ai.operator.data.openApkInstaller
+import id.redy.muse4ai.operator.data.openReleasePage
+import id.redy.muse4ai.operator.data.unknownAppsSettingsIntent
 import id.redy.muse4ai.operator.data.enqueueQueueRetry
 import id.redy.muse4ai.operator.data.sendQueuedTasks
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -412,6 +421,140 @@ private fun Line(label: String, value: String, valueColor: Color = Win.Ink) {
     }
 }
 
+
+// ---------- Update langsung dari rilis fork GitHub ----------
+
+private enum class UpdatePhase { IDLE, CHECKING, DOWNLOADING, READY, DOWNLOADED, ERROR }
+
+/**
+ * State kartu update di-hoist ke OperatorApp supaya unduhan tidak batal
+ * saat pindah tab / selesai pairing. Pairing dan data tidak pernah
+ * dihapus oleh alur update; install menimpa aplikasi yang sama.
+ */
+private class UpdateUiState {
+    var phase by mutableStateOf(UpdatePhase.IDLE)
+    var manifest by mutableStateOf<UpdateCore.Manifest?>(null)
+    var decision by mutableStateOf<UpdateCore.Decision?>(null)
+    var status by mutableStateOf<String?>(null)
+    var downloadedBytes by mutableLongStateOf(0L)
+    var totalBytes by mutableLongStateOf(0L)
+    var downloadedPath by mutableStateOf<String?>(null)
+    var needsInstallPermission by mutableStateOf(false)
+    val busy: Boolean get() = phase == UpdatePhase.CHECKING || phase == UpdatePhase.DOWNLOADING
+}
+
+private fun formatMegabytes(bytes: Long): String =
+    String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+
+@Composable
+private fun UpdateCard(
+    state: UpdateUiState,
+    onCheck: () -> Unit,
+    onDownloadAndInstall: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onOpenReleasePage: (String) -> Unit
+) {
+    val asset = state.manifest?.android
+    val pillStatus: String
+    val pillLabel: String
+    when {
+        state.phase == UpdatePhase.CHECKING -> { pillStatus = "verifying"; pillLabel = "Memeriksa…" }
+        state.phase == UpdatePhase.DOWNLOADING -> { pillStatus = "working"; pillLabel = "Mengunduh…" }
+        state.phase == UpdatePhase.ERROR -> { pillStatus = "error"; pillLabel = "Gagal" }
+        state.phase == UpdatePhase.DOWNLOADED -> { pillStatus = "ready"; pillLabel = "Siap pasang" }
+        state.decision == UpdateCore.Decision.UPDATE_AVAILABLE -> {
+            pillStatus = "waiting"; pillLabel = "Update tersedia"
+        }
+        state.decision == UpdateCore.Decision.UP_TO_DATE -> {
+            pillStatus = "ready"; pillLabel = "Terbaru"
+        }
+        state.decision != null -> { pillStatus = "waiting"; pillLabel = "Perhatian" }
+        else -> { pillStatus = "unknown"; pillLabel = "Belum dicek" }
+    }
+    GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Update aplikasi", fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold, color = Win.Ink)
+                    Text(
+                        "Versi sekarang ${BuildConfig.VERSION_NAME} " +
+                            "(${BuildConfig.VERSION_CODE}) · fork redyrn/muse4ai",
+                        fontSize = 12.sp, color = Win.Ink2
+                    )
+                }
+                StatusPill(pillStatus, pillLabel)
+            }
+            if (asset != null && state.decision == UpdateCore.Decision.UPDATE_AVAILABLE) {
+                val datePart = state.manifest?.date?.let { " · $it" } ?: ""
+                Text(
+                    "Versi terbaru ${asset.version} (${asset.versionCode})$datePart · " +
+                        formatMegabytes(asset.bytes),
+                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Win.Ink
+                )
+            }
+            state.manifest?.notes?.forEach { note ->
+                Text("• $note", fontSize = 13.sp, color = Win.Ink2)
+            }
+            if (state.phase == UpdatePhase.DOWNLOADING) {
+                val fraction = if (state.totalBytes > 0) {
+                    (state.downloadedBytes.toFloat() / state.totalBytes).coerceIn(0f, 1f)
+                } else 0f
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Win.Accent, trackColor = Win.AccentSoft
+                )
+                Text(
+                    "Mengunduh ${formatMegabytes(state.downloadedBytes)} dari " +
+                        "${formatMegabytes(state.totalBytes)} " +
+                        "(${(fraction * 100).toInt()}%)…",
+                    fontSize = 13.sp, color = Win.Ink2
+                )
+            }
+            state.status?.let { message ->
+                Text(
+                    message, fontSize = 13.sp,
+                    color = if (state.phase == UpdatePhase.ERROR) Win.DangerInk else Win.Ink2
+                )
+            }
+            if (state.needsInstallPermission) {
+                Text(
+                    "Android belum mengizinkan aplikasi ini memasang APK. " +
+                        "Izinkan dulu di Settings, lalu kembali dan tekan Pasang sekarang.",
+                    fontSize = 13.sp, color = Win.AttentionInk
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryPill("Cek Update", enabled = !state.busy, onClick = onCheck)
+                when {
+                    state.phase == UpdatePhase.DOWNLOADED ->
+                        PrimaryPill("Pasang sekarang", modifier = Modifier.weight(1f),
+                            onClick = onInstallDownloaded)
+                    state.decision == UpdateCore.Decision.UPDATE_AVAILABLE ->
+                        PrimaryPill("Unduh & pasang", enabled = !state.busy,
+                            modifier = Modifier.weight(1f), onClick = onDownloadAndInstall)
+                }
+            }
+            if (state.needsInstallPermission) {
+                SecondaryPill("Izinkan pasang aplikasi", onClick = onOpenInstallPermission)
+            }
+            state.manifest?.pageUrl?.let { page ->
+                TextButton(onClick = { onOpenReleasePage(page) }) {
+                    Text("Buka halaman rilis", color = Win.AccentInk, fontSize = 13.sp)
+                }
+            }
+            Text(
+                "APK hanya dari rilis GitHub fork dan diverifikasi ukuran + " +
+                    "SHA-256 sebelum installer dibuka. Update menimpa aplikasi; " +
+                    "pairing dan data tetap.",
+                fontSize = 12.sp, color = Win.Ink3
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OperatorApp() {
@@ -419,6 +562,124 @@ private fun OperatorApp() {
     val store = remember { SecureStore(context) }
     val api = remember { ApiClient(store) }
     val scope = rememberCoroutineScope()
+    val updateClient = remember { UpdateClient(context) }
+    val updateState = remember { UpdateUiState() }
+
+    fun tryInstallDownloaded() {
+        val path = updateState.downloadedPath
+        val file = path?.let { File(it) }
+        if (file == null || !file.exists()) {
+            updateState.phase = UpdatePhase.ERROR
+            updateState.status = "File APK hasil unduhan tidak ditemukan. Cek Update lalu unduh lagi."
+            return
+        }
+        if (!canInstallPackages(context)) {
+            updateState.needsInstallPermission = true
+            updateState.status = "APK terverifikasi siap. Beri izin pasang aplikasi dulu, " +
+                "lalu tekan Pasang sekarang."
+            return
+        }
+        updateState.needsInstallPermission = false
+        try {
+            openApkInstaller(context, file)
+            updateState.status = "Installer Android dibuka. Selesaikan pemasangan di sana; " +
+                "pairing dan data tetap."
+        } catch (e: UpdateException) {
+            updateState.phase = UpdatePhase.ERROR
+            updateState.status = e.message
+        }
+    }
+
+    fun checkUpdate() {
+        if (updateState.busy) return
+        updateState.phase = UpdatePhase.CHECKING
+        updateState.status = "Memeriksa rilis terbaru di GitHub fork…"
+        scope.launch {
+            try {
+                val manifest = updateClient.fetchManifest()
+                val decision = UpdateCore.evaluate(
+                    manifest, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE
+                )
+                updateState.manifest = manifest
+                updateState.decision = decision
+                updateState.downloadedPath = null
+                updateState.needsInstallPermission = false
+                when (decision) {
+                    UpdateCore.Decision.UPDATE_AVAILABLE -> {
+                        updateState.phase = UpdatePhase.READY
+                        updateState.status =
+                            "Update ${manifest.android?.version} tersedia. " +
+                                "Tekan Unduh & pasang."
+                    }
+                    UpdateCore.Decision.UP_TO_DATE -> {
+                        updateState.phase = UpdatePhase.IDLE
+                        updateState.status =
+                            "Sudah versi terbaru (${BuildConfig.VERSION_NAME})."
+                    }
+                    UpdateCore.Decision.MISSING_ASSET -> {
+                        updateState.phase = UpdatePhase.IDLE
+                        updateState.status = "Rilis terbaru belum menyertakan APK Android."
+                    }
+                    UpdateCore.Decision.DOWNGRADE_BLOCKED -> {
+                        updateState.phase = UpdatePhase.IDLE
+                        updateState.status =
+                            "Rilis di GitHub lebih lama/tidak konsisten dari versi " +
+                                "terpasang; downgrade ditolak demi keamanan data."
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UpdateException) {
+                updateState.phase = UpdatePhase.ERROR
+                updateState.status = e.message
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val asset = updateState.manifest?.android ?: return
+        if (updateState.busy) return
+        updateState.phase = UpdatePhase.DOWNLOADING
+        updateState.downloadedBytes = 0
+        updateState.totalBytes = asset.bytes
+        updateState.status = "Mengunduh APK ${asset.version} dari GitHub fork…"
+        scope.launch {
+            try {
+                val file = updateClient.downloadApk(asset) { downloaded, total ->
+                    updateState.downloadedBytes = downloaded
+                    updateState.totalBytes = total
+                }
+                updateState.downloadedPath = file.absolutePath
+                updateState.phase = UpdatePhase.DOWNLOADED
+                updateState.status = "Unduhan selesai dan SHA-256 cocok."
+                tryInstallDownloaded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UpdateException) {
+                updateState.phase = UpdatePhase.ERROR
+                updateState.downloadedPath = null
+                updateState.status = e.message
+            }
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        try {
+            context.startActivity(unknownAppsSettingsIntent(context))
+        } catch (e: Exception) {
+            updateState.phase = UpdatePhase.ERROR
+            updateState.status = "Settings izin pasang aplikasi tidak bisa dibuka: ${e.message}"
+        }
+    }
+
+    fun openUpdateReleasePage(page: String) {
+        try {
+            openReleasePage(context, page)
+        } catch (e: UpdateException) {
+            updateState.phase = UpdatePhase.ERROR
+            updateState.status = e.message
+        }
+    }
 
     var session by remember { mutableStateOf(store.loadSession()) }
     var tab by remember { mutableStateOf(Tab.EMPLOYEES) }
@@ -512,6 +773,12 @@ private fun OperatorApp() {
         if (session == null) {
             PairingScreen(
                 api = api,
+                updateState = updateState,
+                onCheckUpdate = { checkUpdate() },
+                onDownloadAndInstallUpdate = { downloadAndInstallUpdate() },
+                onInstallDownloadedUpdate = { tryInstallDownloaded() },
+                onOpenInstallPermission = { openInstallPermissionSettings() },
+                onOpenReleasePage = { openUpdateReleasePage(it) },
                 initialError = error,
                 onPaired = { newSession ->
                     store.saveSession(newSession)
@@ -638,7 +905,13 @@ private fun OperatorApp() {
                             tab = Tab.STUDIO
                         },
                         onRetryQueue = { scope.launch { retryQueue(showResult = true); refreshAll() } },
-                        onRefresh = { scope.launch { refreshAll() } }
+                        onRefresh = { scope.launch { refreshAll() } },
+                        updateState = updateState,
+                        onCheckUpdate = { checkUpdate() },
+                        onDownloadAndInstallUpdate = { downloadAndInstallUpdate() },
+                        onInstallDownloadedUpdate = { tryInstallDownloaded() },
+                        onOpenInstallPermission = { openInstallPermissionSettings() },
+                        onOpenReleasePage = { openUpdateReleasePage(it) }
                     )
                     Tab.QUEUE -> QueueTab(
                         tasks = tasks, queueCount = queue.size, loading = loading,
@@ -722,7 +995,17 @@ private fun OperatorApp() {
 }
 
 @Composable
-private fun PairingScreen(api: ApiClient, initialError: String?, onPaired: (Session) -> Unit) {
+private fun PairingScreen(
+    api: ApiClient,
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onInstallDownloadedUpdate: () -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onOpenReleasePage: (String) -> Unit,
+    initialError: String?,
+    onPaired: (Session) -> Unit
+) {
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf("http://") }
     var userCode by remember { mutableStateOf("") }
@@ -840,6 +1123,16 @@ private fun PairingScreen(api: ApiClient, initialError: String?, onPaired: (Sess
                 }
             }
         }
+        item {
+            UpdateCard(
+                state = updateState,
+                onCheck = onCheckUpdate,
+                onDownloadAndInstall = onDownloadAndInstallUpdate,
+                onInstallDownloaded = onInstallDownloadedUpdate,
+                onOpenInstallPermission = onOpenInstallPermission,
+                onOpenReleasePage = onOpenReleasePage
+            )
+        }
     }
 }
 
@@ -854,7 +1147,13 @@ private fun EmployeesTab(
     loading: Boolean,
     onEmployeeClick: (Employee) -> Unit,
     onRetryQueue: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onInstallDownloadedUpdate: () -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onOpenReleasePage: (String) -> Unit
 ) {
     var segment by remember { mutableStateOf(0) } // 0 Tim, 1 Akun
     var search by remember { mutableStateOf("") }
@@ -909,6 +1208,16 @@ private fun EmployeesTab(
                     }
                 }
             }
+        }
+        item {
+            UpdateCard(
+                state = updateState,
+                onCheck = onCheckUpdate,
+                onDownloadAndInstall = onDownloadAndInstallUpdate,
+                onInstallDownloaded = onInstallDownloadedUpdate,
+                onOpenInstallPermission = onOpenInstallPermission,
+                onOpenReleasePage = onOpenReleasePage
+            )
         }
         if (queue.isNotEmpty()) {
             item {

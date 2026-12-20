@@ -1,8 +1,13 @@
 // Build 3.3 — update check and rollback rules (pure: no Electron, no file system), shared by main, renderer and tests.
 // Spec: docs/build-3.3/spec.md (AC-UPD-01…08, AC-RBK-01…03).
 
-/** Where the website publishes the newest release (built from content/site.ts LATEST_RELEASE). */
+/** Redy's fork is the update channel for this build: GitHub Releases publishes latest.json beside the installers. */
+export const UPDATE_REPO = "redyrn/muse4ai";
+export const UPDATE_MANIFEST_URL = `https://github.com/${UPDATE_REPO}/releases/latest/download/latest.json`;
+export const UPDATE_PAGE_URL = `https://github.com/${UPDATE_REPO}/releases`;
+/** Kept for the legacy website-manifest parser/tests. */
 export const UPDATE_MANIFEST_PATH = "/releases/latest.json";
+export const GITHUB_ASSET_HOSTS = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"] as const;
 
 export const UPDATE_LIMITS = {
   /** AC-UPD-02 — the manifest is a few hundred bytes; anything bigger is not ours. */
@@ -25,15 +30,28 @@ export interface UpdateNote {
   vi: string;
 }
 
+export interface UpdateAsset {
+  url: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface AndroidUpdateAsset extends UpdateAsset {
+  version: string;
+  versionCode: number;
+}
+
 export interface UpdateManifest {
   version: string;
   date: string;
-  /** Absolute https URL on the same origin as the manifest, or null when this release is not offered for download. */
+  /** Windows installer asset, or null when this release is not offered for download. */
   url: string | null;
   sha256: string | null;
   bytes: number | null;
+  windows?: UpdateAsset | null;
+  android?: AndroidUpdateAsset | null;
   notes: UpdateNote[];
-  /** The website's download page (same origin). */
+  /** Release page shown when in-app install is unavailable. */
   page: string;
 }
 
@@ -102,6 +120,41 @@ function httpsOrigin(u: string, loopbackHttp = false): string | null {
   }
 }
 
+function parseAsset(raw: unknown, kind: "windows" | "android", version: string, origin: string, lb: boolean): UpdateAsset | AndroidUpdateAsset | null | undefined {
+  if (raw === null || raw === undefined) return raw as null | undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  if (typeof a.url !== "string" || typeof a.sha256 !== "string" || !/^[0-9A-Fa-f]{64}$/.test(a.sha256)) return undefined;
+  if (typeof a.bytes !== "number" || !Number.isInteger(a.bytes) || a.bytes < UPDATE_LIMITS.minBytes || a.bytes > UPDATE_LIMITS.maxBytes) return undefined;
+  let url: URL;
+  try { url = new URL(a.url); } catch { return undefined; }
+  if (url.username || url.password || url.search || url.hash) return undefined;
+  const fork = origin === "https://github.com";
+  if (fork) {
+    const prefix = `/${UPDATE_REPO}/releases/download/`;
+    if (url.protocol !== "https:" || url.hostname !== "github.com" || !url.pathname.startsWith(prefix)) return undefined;
+    const file = decodeURIComponent(url.pathname.slice(url.pathname.lastIndexOf("/") + 1));
+    if (kind === "windows" && file !== installerFileName(version)) return undefined;
+    if (kind === "android" && !/^Muse4AI-Android-Operator-[0-9A-Za-z.+-]+\.apk$/.test(file)) return undefined;
+  } else if (httpsOrigin(a.url, lb) !== origin) return undefined;
+  const base = { url: a.url, sha256: a.sha256.toUpperCase(), bytes: a.bytes };
+  if (kind === "windows") return base;
+  if (!isVersion(a.version) || typeof a.versionCode !== "number" || !Number.isInteger(a.versionCode) || a.versionCode < 1) return undefined;
+  return { ...base, version: a.version, versionCode: a.versionCode };
+}
+
+/** A redirect from a fork release asset may only land on GitHub's signed asset hosts. */
+export function isAllowedUpdateRedirect(from: string, to: string): boolean {
+  try {
+    const a = new URL(from); const b = new URL(to);
+    if (a.protocol !== "https:" || b.protocol !== "https:" || b.username || b.password) return false;
+    if (a.hostname === "github.com" && a.pathname.startsWith(`/${UPDATE_REPO}/releases/`)) {
+      return (GITHUB_ASSET_HOSTS as readonly string[]).includes(b.hostname);
+    }
+    return a.origin === b.origin;
+  } catch { return false; }
+}
+
 /**
  * Validates the website's manifest (AC-UPD-03). `from` is the URL the manifest was finally read from (after redirects):
  * the installer and the page must live on that same https origin, so a manifest can never point the app elsewhere.
@@ -114,7 +167,12 @@ export function parseManifest(raw: unknown, from: string, opts: { loopbackHttp?:
   const r = raw as Record<string, unknown>;
   if (!isVersion(r.version)) return { ok: false, reason: "version" };
   if (typeof r.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) return { ok: false, reason: "date" };
-  if (typeof r.page !== "string" || httpsOrigin(r.page, lb) !== origin) return { ok: false, reason: "page" };
+  if (typeof r.page !== "string") return { ok: false, reason: "page" };
+  if (origin === "https://github.com") {
+    let page: URL;
+    try { page = new URL(r.page); } catch { return { ok: false, reason: "page" }; }
+    if (page.protocol !== "https:" || page.hostname !== "github.com" || page.username || page.password || page.search || page.hash || !page.pathname.startsWith(`/${UPDATE_REPO}/releases`)) return { ok: false, reason: "page" };
+  } else if (httpsOrigin(r.page, lb) !== origin) return { ok: false, reason: "page" };
   if (!Array.isArray(r.notes) || r.notes.length > UPDATE_LIMITS.notesMax) return { ok: false, reason: "notes" };
   const notes: UpdateNote[] = [];
   for (const n of r.notes) {
@@ -122,13 +180,23 @@ export function parseManifest(raw: unknown, from: string, opts: { loopbackHttp?:
     if (!o || typeof o.en !== "string" || typeof o.vi !== "string" || o.en.length > UPDATE_LIMITS.noteMaxChars || o.vi.length > UPDATE_LIMITS.noteMaxChars) return { ok: false, reason: "notes" };
     notes.push({ en: o.en, vi: o.vi });
   }
-  if (r.url === null) {
-    return { ok: true, manifest: { version: r.version, date: r.date, url: null, sha256: null, bytes: null, notes, page: r.page } };
+  const android = parseAsset(r.android, "android", r.version, origin, lb) as AndroidUpdateAsset | null | undefined;
+  if (r.android !== undefined && android === undefined) return { ok: false, reason: "android" };
+  const windows = r.windows !== undefined ? parseAsset(r.windows, "windows", r.version, origin, lb) as UpdateAsset | null | undefined : undefined;
+  if (r.windows !== undefined && windows === undefined) return { ok: false, reason: "windows" };
+  if (windows) {
+    return { ok: true, manifest: { version: r.version, date: r.date, url: windows.url, sha256: windows.sha256, bytes: windows.bytes, windows, android: android ?? null, notes, page: r.page } };
   }
-  if (typeof r.url !== "string" || httpsOrigin(r.url, lb) !== origin) return { ok: false, reason: "url" };
-  if (typeof r.sha256 !== "string" || !/^[0-9A-Fa-f]{64}$/.test(r.sha256)) return { ok: false, reason: "sha256" };
-  if (typeof r.bytes !== "number" || !Number.isInteger(r.bytes) || r.bytes < UPDATE_LIMITS.minBytes || r.bytes > UPDATE_LIMITS.maxBytes) return { ok: false, reason: "bytes" };
-  return { ok: true, manifest: { version: r.version, date: r.date, url: r.url, sha256: r.sha256.toUpperCase(), bytes: r.bytes, notes, page: r.page } };
+  if (r.url === null) {
+    return { ok: true, manifest: { version: r.version, date: r.date, url: null, sha256: null, bytes: null, windows: null, android: android ?? null, notes, page: r.page } };
+  }
+  const legacy = parseAsset({ url: r.url, sha256: r.sha256, bytes: r.bytes }, "windows", r.version, origin, lb) as UpdateAsset | undefined;
+  if (!legacy) {
+    if (typeof r.url !== "string" || (origin !== "https://github.com" && httpsOrigin(r.url, lb) !== origin)) return { ok: false, reason: "url" };
+    if (typeof r.sha256 !== "string" || !/^[0-9A-Fa-f]{64}$/.test(r.sha256)) return { ok: false, reason: "sha256" };
+    return { ok: false, reason: "bytes" };
+  }
+  return { ok: true, manifest: { version: r.version, date: r.date, url: legacy.url, sha256: legacy.sha256, bytes: legacy.bytes, windows: legacy, android: android ?? null, notes, page: r.page } };
 }
 
 /** File name of a downloaded installer: only a validated version goes into it, never anything from the URL. */
@@ -155,7 +223,7 @@ export function staleInstallers(files: string[], current: string): string[] {
 export function installerArgs(lang: "en" | "vi" | "zh" | "ja", installRoot: string): string[] {
   const root = installRoot.replace(/[\\/]+$/, "");
   if (!root || /["\r\n]/.test(root)) throw new Error("invalid install folder");
-  return ["/SILENT", "/NORESTART", "/SP-", `/LANG=${lang}`, `/INSTALLROOT=${root}`, "/RELAUNCH=1"];
+  return ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", `/LANG=${lang}`, `/INSTALLROOT=${root}`, "/RELAUNCH=1"];
 }
 
 /**

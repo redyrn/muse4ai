@@ -58,7 +58,7 @@ export default {
   "Kiểm tra ngay": "Check now",
   "Đã cập nhật từ {from} lên {version}": "Updated from {from} to {version}",
   "Tự kiểm tra bản mới": "Check for updates automatically",
-  "Lúc mở app và mỗi 12 giờ, app chỉ đọc một tệp nhỏ trên website Muse4AI — không gửi dữ liệu nào của bạn.": "When the app opens and every 12 hours it only reads one small file on the Muse4AI website — none of your data is sent.",
+  "Lúc mở app và mỗi 12 giờ, app chỉ đọc một tệp nhỏ từ GitHub Releases của fork redyrn/muse4ai — không gửi dữ liệu nào của bạn.": "When the app opens and every 12 hours it only reads one small file from the redyrn/muse4ai fork on GitHub Releases — none of your data is sent.",
   "Còn {running} lượt đang chạy": "{running} {running|job is|jobs are} still running",
   "Cài ngay sẽ đóng Muse4AI. Lượt đã gửi sẽ được đối soát khi mở lại app; lượt chưa gửi vẫn nằm trong hàng chờ. Hoặc để sau, khi các lượt xong.":
     "Installing now closes Muse4AI. Jobs already sent are reconciled when the app reopens; jobs not yet sent stay in the queue. Or install later, when they finish.",

@@ -51,8 +51,7 @@ import { buildToastXml, launchArgument, resolveNoticeRoute, routeFromActivation,
 import { parseReducedMotion, parseTransparency } from "./winDisplay";
 import { loadFixtures } from "./fixtures";
 import { detectInstall, Updater } from "./updater";
-import { UPDATE_MANIFEST_PATH } from "../shared/updates";
-import { SITE_URL } from "@content/site";
+import { UPDATE_MANIFEST_URL } from "../shared/updates";
 
 registerAllLocales();
 
@@ -616,7 +615,7 @@ async function boot(): Promise<void> {
   const updater = new Updater({
     version: app.getVersion(),
     schema: SCHEMA_VERSION,
-    manifestUrl: testUpdateUrl || `${SITE_URL}${UPDATE_MANIFEST_PATH}`,
+    manifestUrl: testUpdateUrl || UPDATE_MANIFEST_URL,
     loopbackHttp: !!testUpdateUrl,
     fetch: (url, init) => net.fetch(url, init),
     updatesDir: path.join(paths.local, "updates"),

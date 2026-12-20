@@ -351,7 +351,7 @@ class ApiClient(private val store: SecureStore) {
         URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
     companion object {
-        const val APP_VERSION = "0.1.0"
+        val APP_VERSION: String get() = id.redy.muse4ai.operator.BuildConfig.VERSION_NAME
         private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
         private val refreshMutex = Mutex()
     }
