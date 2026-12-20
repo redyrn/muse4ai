@@ -1,17 +1,21 @@
-import { MessagesSquare, Plus, Send, Square, UserPlus, Users } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Send, Square, UserPlus, Users, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { GROUP_TASK_LABEL, mentionAliases, type ChatGroup, type GroupDetail, type GroupTaskStatus } from "@shared/groups";
 import type { StatusTone } from "@shared/accountMachine";
 import { EmployeeAvatar } from "../components/EmployeeBits";
-import { Button, Empty, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
+import { Button, Empty, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
 import { call } from "../lib/api";
 import { useEmployees } from "../lib/employees";
 import { navigate, useRoute } from "../lib/router";
 import { onEntity, useUi } from "../lib/store";
 import { cx } from "../lib/ui";
 
-// Grup Chat Fase 1 — ruang gotong royong lokal. Label layar ini Bahasa Indonesia sesuai permintaan Redy;
+// Grup Chat — ruang gotong royong lokal. Label layar ini Bahasa Indonesia sesuai permintaan Redy;
 // gaya visual mengikuti Muse4AI existing (glass card, pill hitam/status, avatar employee).
+// P0 UI/UX: timeline dominan, daftar grup bisa diciutkan jadi rail, panel kanan jadi inspector
+// bertab yang bisa ditutup (inline >=1280px, drawer overlay 900-1279px, satu kolom + drawer <900px),
+// composer ringkas/stabil, auto-scroll kondisional dengan tombol "Pesan baru".
+// Kontrak data tidak berubah: group.list/detail/create/send/addMembers/cancelTask apa adanya.
 
 const TONE: Record<GroupTaskStatus, StatusTone> = {
   claim: "attention",
@@ -25,6 +29,39 @@ const TONE: Record<GroupTaskStatus, StatusTone> = {
 
 const time = (at: number) => new Date(at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 const requestId = () => `group-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+/** Jarak dari bawah (px) yang masih dianggap "sedang mengikuti pesan terbaru". */
+const NEAR_BOTTOM_PX = 140;
+
+type ViewportMode = "wide" | "mid" | "narrow";
+type InspectorTab = "ringkasan" | "tugas" | "anggota" | "aturan";
+
+const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
+  { id: "ringkasan", label: "Ringkasan" },
+  { id: "tugas", label: "Tugas" },
+  { id: "anggota", label: "Anggota" },
+  { id: "aturan", label: "Aturan" },
+];
+
+/** Breakpoint P0: inspector inline >=1280px, drawer 900-1279px, satu kolom penuh <900px. */
+function useViewportMode(): ViewportMode {
+  const [mode, setMode] = useState<ViewportMode>(() =>
+    typeof window === "undefined" ? "wide" : window.innerWidth >= 1280 ? "wide" : window.innerWidth >= 900 ? "mid" : "narrow",
+  );
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 1280px)");
+    const mid = window.matchMedia("(min-width: 900px)");
+    const update = () => setMode(wide.matches ? "wide" : mid.matches ? "mid" : "narrow");
+    update();
+    wide.addEventListener("change", update);
+    mid.addEventListener("change", update);
+    return () => {
+      wide.removeEventListener("change", update);
+      mid.removeEventListener("change", update);
+    };
+  }, []);
+  return mode;
+}
 
 export function Groups() {
   const r = useRoute();
@@ -40,9 +77,28 @@ export function Groups() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [adding, setAdding] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Keadaan layout P0 (frontend saja, tidak persisten).
+  const mode = useViewportMode();
+  const [listCollapsed, setListCollapsed] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [listDrawerOpen, setListDrawerOpen] = useState(false);
+  const [inspectorDrawerOpen, setInspectorDrawerOpen] = useState(false);
+  const [tab, setTab] = useState<InspectorTab>("ringkasan");
+  const [hasNew, setHasNew] = useState(false);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const listToggleRef = useRef<HTMLButtonElement>(null);
+  const inspectorToggleRef = useRef<HTMLButtonElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const nearBottomRef = useRef(true);
+  const prevGroupRef = useRef<string | null>(null);
+  const prevCountRef = useRef(0);
 
   const selectedId = r.name === "groups" ? r.id : undefined;
+  const inspectorVisible = mode === "wide" ? inspectorOpen : inspectorDrawerOpen;
 
   const loadList = useCallback(async () => {
     const list = await call<ChatGroup[]>("group.list", {}, { quiet: true }).catch(() => []);
@@ -85,15 +141,96 @@ export function Groups() {
   }, [detail, loadDetail]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [detail?.messages.length]);
-
-  useEffect(() => {
     if (!picked.size && employees.length) {
       const preferred = employees.filter((e) => /juno|baxter|pepper|merlin|pax/i.test(`${e.name} ${e.handle}`));
       setPicked(new Set((preferred.length ? preferred : employees.slice(0, 5)).map((e) => e.id)));
     }
   }, [employees, picked.size]);
+
+  // Pindah breakpoint: drawer overlay selalu mulai tertutup, timeline tidak pernah tertutup panel.
+  useEffect(() => {
+    setListDrawerOpen(false);
+    setInspectorDrawerOpen(false);
+  }, [mode]);
+
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    nearBottomRef.current = true;
+    setHasNew(false);
+  }, []);
+
+  // Auto-scroll kondisional: ikuti pesan baru hanya bila user dekat bawah; bila sedang membaca
+  // di atas, posisi baca dipertahankan dan tombol "Pesan baru" yang menawarkan lompat ke bawah.
+  const detailGroupId = detail?.group.id;
+  const messageCount = detail?.messages.length ?? 0;
+  useEffect(() => {
+    if (!detailGroupId) return;
+    if (prevGroupRef.current !== detailGroupId) {
+      prevGroupRef.current = detailGroupId;
+      prevCountRef.current = messageCount;
+      nearBottomRef.current = true;
+      setHasNew(false);
+      requestAnimationFrame(scrollToBottom);
+      return;
+    }
+    if (messageCount > prevCountRef.current) {
+      if (nearBottomRef.current) requestAnimationFrame(scrollToBottom);
+      else setHasNew(true);
+    }
+    prevCountRef.current = messageCount;
+  }, [detailGroupId, messageCount, scrollToBottom]);
+
+  const onTimelineScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+    if (nearBottomRef.current) setHasNew(false);
+  };
+
+  /** Buka/tutup panel tanpa menggeser posisi baca: jarak dari bawah dipulihkan setelah reflow. */
+  const preserveReading = (fn: () => void) => {
+    const el = scrollRef.current;
+    const wasNear = nearBottomRef.current;
+    const fromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0;
+    fn();
+    requestAnimationFrame(() => {
+      const node = scrollRef.current;
+      if (!node) return;
+      if (wasNear) scrollToBottom();
+      else node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight - fromBottom);
+    });
+  };
+
+  const toggleInspector = () => preserveReading(() => {
+    if (mode === "wide") setInspectorOpen((v) => !v);
+    else setInspectorDrawerOpen((v) => !v);
+  });
+  const closeInspectorDrawer = useCallback(() => {
+    setInspectorDrawerOpen(false);
+    inspectorToggleRef.current?.focus();
+  }, []);
+  const closeListDrawer = useCallback(() => {
+    setListDrawerOpen(false);
+    listToggleRef.current?.focus();
+  }, []);
+
+  // Esc menutup drawer/inspector overlay (yang paling atas dulu) dan mengembalikan fokus ke tombolnya.
+  useEffect(() => {
+    if (!listDrawerOpen && !inspectorDrawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (inspectorDrawerOpen) closeInspectorDrawer();
+      else closeListDrawer();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [listDrawerOpen, inspectorDrawerOpen, closeInspectorDrawer, closeListDrawer]);
+
+  // Drawer yang baru terbuka menerima fokus di tombol tutupnya.
+  useEffect(() => {
+    if (listDrawerOpen || inspectorDrawerOpen) drawerCloseRef.current?.focus();
+  }, [listDrawerOpen, inspectorDrawerOpen]);
 
   const create = async () => {
     const d = await call<GroupDetail>("group.create", { name, description, employeeIds: [...picked] }).catch(() => null);
@@ -111,6 +248,7 @@ export function Groups() {
     try {
       const d = await call<GroupDetail>("group.send", { id: detail.group.id, text, clientRequestId: requestId() });
       setDraft("");
+      nearBottomRef.current = true; // pesan sendiri selalu diikuti ke bawah
       setDetail(d);
       await loadList();
     } catch {
@@ -130,11 +268,323 @@ export function Groups() {
     }
   };
 
+  const openCreating = () => {
+    setListDrawerOpen(false);
+    setInspectorDrawerOpen(false);
+    setCreating(true);
+  };
+
+  const appendMention = (alias: string) => {
+    setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}@${alias} `);
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+
   const memberIds = useMemo(() => new Set(detail?.members.map((m) => m.employeeId) ?? []), [detail]);
   const nonMembers = employees.filter((e) => !memberIds.has(e.id));
 
+  // ---------------------------------------------------------------- daftar grup (expanded / rail / drawer)
+  const groupButton = (g: ChatGroup) => (
+    <button
+      key={g.id}
+      type="button"
+      aria-current={detail?.group.id === g.id ? "true" : undefined}
+      onClick={() => {
+        setListDrawerOpen(false);
+        navigate(`/groups/${g.id}`);
+      }}
+      className={cx("w-full rounded-[14px] px-3 py-2.5 text-left", detail?.group.id === g.id ? "bg-surface shadow-sm" : "hover:bg-surface/60")}
+    >
+      <span className="flex items-center justify-between gap-2">
+        <span className="truncate text-base font-semibold text-ink">{g.name}</span>
+        {g.activeTasks > 0 && <Pill tone="accent">{g.activeTasks} aktif</Pill>}
+      </span>
+      <span className="mt-0.5 block truncate text-sm text-ink-2">{g.memberCount} anggota{g.lastMessage ? ` · ${g.lastMessage}` : ""}</span>
+    </button>
+  );
+
+  // Drawer daftar digeser 92px: sidebar app (collapsed di <1280px) berada di atas stacking context main.
+  const listExpanded = (inDrawer: boolean): ReactNode => (
+    <aside
+      id={inDrawer ? "grup-daftar-drawer" : "grup-daftar"}
+      aria-label="Daftar grup"
+      className={cx(
+        "flex min-h-0 flex-col rounded-lg",
+        inDrawer
+          ? "grup-drawer glass-strong fixed inset-y-3 left-[92px] z-50 w-[min(300px,calc(100vw-104px))]"
+          : "glass-card w-[208px] shrink-0",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-3">
+        <h2 className="text-sm font-semibold text-ink">Daftar grup</h2>
+        {inDrawer ? (
+          <IconButton ref={drawerCloseRef} size="sm" label="Tutup daftar grup" onClick={closeListDrawer}>
+            <X className="size-4" aria-hidden />
+          </IconButton>
+        ) : (
+          <IconButton
+            size="sm"
+            label="Ciutkan daftar grup"
+            aria-expanded={!listCollapsed}
+            aria-controls="grup-daftar"
+            onClick={() => preserveReading(() => setListCollapsed(true))}
+          >
+            <PanelLeftClose className="size-4" aria-hidden />
+          </IconButton>
+        )}
+      </div>
+      <div className="scroll-area min-h-0 flex-1 overflow-y-auto p-2 pt-1">
+        {groups.map(groupButton)}
+      </div>
+      <div className="border-t border-line p-2">
+        <Button className="w-full" icon={<Plus className="size-4" />} onClick={openCreating}>
+          Grup Baru
+        </Button>
+      </div>
+    </aside>
+  );
+
+  const listRail = (): ReactNode => (
+    <aside id="grup-daftar" aria-label="Daftar grup" className="glass-card flex w-[68px] shrink-0 flex-col items-center gap-2 rounded-lg py-2">
+      <IconButton
+        label="Buka daftar grup"
+        aria-expanded={!listCollapsed}
+        aria-controls="grup-daftar"
+        onClick={() => preserveReading(() => setListCollapsed(false))}
+      >
+        <PanelLeft className="size-5" aria-hidden />
+      </IconButton>
+      <IconButton label="Grup Baru" variant="secondary" onClick={openCreating}>
+        <Plus className="size-5" aria-hidden />
+      </IconButton>
+      <div className="h-px w-10 bg-line" aria-hidden />
+      <div className="scroll-area flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
+        {groups.map((g) => (
+          <button
+            key={g.id}
+            type="button"
+            aria-label={g.name}
+            aria-current={detail?.group.id === g.id ? "true" : undefined}
+            title={g.name}
+            onClick={() => navigate(`/groups/${g.id}`)}
+            className={cx(
+              "relative flex size-11 shrink-0 items-center justify-center rounded-full text-base font-semibold",
+              detail?.group.id === g.id ? "bg-ink text-on-ink" : "bg-surface text-ink-2 shadow-sm hover:text-ink",
+            )}
+          >
+            {g.name.trim().charAt(0).toUpperCase() || "G"}
+            {g.activeTasks > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex min-w-5 items-center justify-center rounded-full bg-accent px-1 text-xs font-semibold text-white" aria-label={`${g.activeTasks} tugas aktif`}>
+                {g.activeTasks}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+    </aside>
+  );
+
+  // ---------------------------------------------------------------- inspector bertab
+  const onTabKeyDown = (e: ReactKeyboardEvent, index: number) => {
+    const last = INSPECTOR_TABS.length - 1;
+    let next: number | null = null;
+    if (e.key === "ArrowRight") next = index === last ? 0 : index + 1;
+    else if (e.key === "ArrowLeft") next = index === 0 ? last : index - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = last;
+    if (next === null) return;
+    e.preventDefault();
+    setTab(INSPECTOR_TABS[next].id);
+    tabRefs.current[next]?.focus();
+  };
+
+  const tabPanel = (id: InspectorTab, children: ReactNode): ReactNode => (
+    <div
+      key={id}
+      role="tabpanel"
+      id={`grup-tabpanel-${id}`}
+      aria-labelledby={`grup-tab-${id}`}
+      hidden={tab !== id}
+      className="scroll-area min-h-0 flex-1 overflow-y-auto p-4"
+    >
+      {children}
+    </div>
+  );
+
+  const inspector = (inDrawer: boolean): ReactNode => (
+    <aside
+      id="grup-inspector"
+      aria-label="Panel grup"
+      className={cx(
+        "flex min-h-0 flex-col rounded-lg",
+        inDrawer
+          ? "grup-drawer glass-strong fixed inset-y-3 right-3 z-50 w-[min(340px,92vw)]"
+          : "glass-card w-[280px] shrink-0",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 px-4 pb-0 pt-3">
+        <h2 className="text-base font-semibold text-ink">Panel Grup</h2>
+        <IconButton
+          ref={inDrawer ? drawerCloseRef : undefined}
+          size="sm"
+          label="Tutup panel grup"
+          onClick={() => (inDrawer ? closeInspectorDrawer() : preserveReading(() => setInspectorOpen(false)))}
+        >
+          <X className="size-4" aria-hidden />
+        </IconButton>
+      </div>
+      <div role="tablist" aria-label="Isi panel grup" className="mx-3 mt-2 flex rounded-full bg-ink/5 p-1">
+        {INSPECTOR_TABS.map((t, i) => (
+          <button
+            key={t.id}
+            ref={(el) => { tabRefs.current[i] = el; }}
+            type="button"
+            role="tab"
+            id={`grup-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`grup-tabpanel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            onClick={() => setTab(t.id)}
+            onKeyDown={(e) => onTabKeyDown(e, i)}
+            className={cx(
+              "flex-1 rounded-full px-1 py-1.5 text-sm",
+              tab === t.id ? "bg-surface font-semibold text-ink shadow-sm" : "font-medium text-ink-2 hover:text-ink",
+            )}
+          >
+            {t.label}
+            {t.id === "tugas" && detail && detail.summary.active + detail.summary.blocked + detail.summary.review > 0 && (
+              <span className="ml-1 text-xs font-semibold text-accent-ink">
+                {detail.summary.active + detail.summary.blocked + detail.summary.review}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {tabPanel("ringkasan", (
+        <>
+          <h3 className="text-base font-semibold text-ink">Papan Gotong Royong</h3>
+          {detail ? (
+            <>
+              <div className="mt-3 grid grid-cols-4 gap-2 text-center">
+                <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.active}</div><div className="text-xs text-ink-2">Aktif</div></div>
+                <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.done}</div><div className="text-xs text-ink-2">DONE</div></div>
+                <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.failed}</div><div className="text-xs text-ink-2">Gagal</div></div>
+                <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.handoffs}</div><div className="text-xs text-ink-2">Handoff</div></div>
+              </div>
+              <p className="mt-2 text-center text-xs text-ink-2">{detail.summary.blocked} terhambat · {detail.summary.review} menunggu review</p>
+              <ul className="mt-3 flex flex-col gap-2.5">
+                {detail.members.map((m) => {
+                  const stats = detail.summary.members.find((x) => x.employeeId === m.employeeId);
+                  return (
+                    <li key={m.employeeId}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <EmployeeAvatar avatar={m.avatar} size={24} />
+                        <span className="truncate text-sm font-medium text-ink">{m.employeeName}</span>
+                      </span>
+                      <span className="block pl-8 text-xs text-ink-2">{stats?.active ?? 0} aktif · {stats?.done ?? 0} DONE · {stats?.failed ?? 0} gagal</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          ) : <p className="mt-2 text-sm text-ink-2">Pilih grup untuk melihat ringkasan.</p>}
+        </>
+      ))}
+
+      {tabPanel("tugas", (
+        <>
+          <h3 className="text-base font-semibold text-ink">Kartu Tugas</h3>
+          {(detail?.tasks.length ?? 0) === 0 ? (
+            <p className="mt-2 text-sm text-ink-2">Belum ada tugas. Tag anggota di composer untuk membuat tugas nyata.</p>
+          ) : (
+            <ul className="mt-3 flex flex-col gap-2.5">
+              {detail!.tasks.map((t) => (
+                <li key={t.id} className="rounded-[14px] bg-surface p-3 shadow-sm">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 text-sm font-semibold text-ink">{t.title}</span>
+                    <Pill tone={TONE[t.status]}>{GROUP_TASK_LABEL[t.status]}</Pill>
+                  </div>
+                  <p className="mt-1 text-xs text-ink-2">
+                    {t.employeeName}{t.employeeTaskCode ? ` · ${t.employeeTaskCode}` : ""} · {time(t.createdAt)}
+                  </p>
+                  {t.parentGroupTaskId && (
+                    <p className="mt-1 text-xs font-medium text-ink-2">
+                      Rantai handoff {t.handoffDepth}/5{t.handoffFromName ? ` · dari ${t.handoffFromName}` : ""}
+                    </p>
+                  )}
+                  <p className="mt-1 text-xs text-ink-2">Prioritas: {t.priority}{t.followUpOwner ? ` · Tindak lanjut: ${t.followUpOwner}` : ""}</p>
+                  {t.blocker && <p className="mt-1.5 break-words text-sm text-danger-ink">{t.status === "review" ? "Review" : "Blocker"}: {t.blocker}</p>}
+                  {t.error && <p className="mt-1.5 break-words text-sm text-danger-ink">{t.error}</p>}
+                  {(['claim','working','blocked','review'].includes(t.status)) && (
+                    <Button
+                      size="sm"
+                      className="mt-2"
+                      icon={<Square className="size-3.5" />}
+                      onClick={() => void call<GroupDetail>("group.cancelTask", { groupTaskId: t.id }).then(setDetail).catch(() => undefined)}
+                    >
+                      Hentikan
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ))}
+
+      {tabPanel("anggota", (
+        <>
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-semibold text-ink">Anggota</h3>
+            {nonMembers.length > 0 && (
+              <Button size="sm" icon={<UserPlus className="size-3.5" />} onClick={() => setAdding((v) => !v)}>Tambah</Button>
+            )}
+          </div>
+          <ul className="mt-3 flex flex-col gap-2">
+            {(detail?.members ?? []).map((m) => (
+              <li key={m.employeeId} className="flex items-center gap-2.5">
+                <EmployeeAvatar avatar={m.avatar} size={34} />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold text-ink">{m.employeeName}</span>
+                  <span className="block truncate text-xs text-ink-2">@{m.employeeHandle}{m.role ? ` · ${m.role}` : ""}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          {adding && (
+            <div className="mt-3 flex flex-col gap-1.5 border-t border-line pt-3">
+              {nonMembers.map((e) => (
+                <button key={e.id} type="button" className="flex items-center gap-2 rounded-[12px] px-2 py-1.5 text-left text-sm text-ink hover:bg-surface" onClick={() => void addMembers([e.id])}>
+                  <EmployeeAvatar avatar={e.avatar} size={26} /> {e.name} <span className="text-ink-3">@{e.handle}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      ))}
+
+      {tabPanel("aturan", (
+        <>
+          <h3 className="text-base font-semibold text-ink">Aturan Workflow</h3>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
+            <li>Prioritas masalah terpenting dulu; yang tidak relevan ditunda.</li>
+            <li>Setiap employee bekerja sesuai role; kendala dilaporkan spesifik dengan dampak dan bukti.</li>
+            <li>Juno mandor mengoordinasikan dan memverifikasi; tim menyelesaikan bagian masing-masing.</li>
+            <li>Status: Prioritas → CLAIM → Bekerja → Terhambat/Menunggu review → DONE/Gagal.</li>
+            <li>Selesai berarti masalah inti tertuntaskan, bukti/test ada, review bila relevan, risiko sisa dicatat.</li>
+          </ul>
+        </>
+      ))}
+    </aside>
+  );
+
   return (
-    <div className="flex h-full flex-col px-8 pt-6">
+    <div className="flex h-full flex-col px-5 pt-5">
       <SectionTitle
         help={false}
         sub="Ruang gotong royong: tag employee untuk memberi tugas, balasan dan status kembali ke timeline."
@@ -200,94 +650,138 @@ export function Groups() {
           />
         </div>
       ) : (
-        <div className="mt-4 grid min-h-0 flex-1 grid-cols-[260px_minmax(0,1fr)_300px] gap-4 pb-6">
-          {/* Daftar grup */}
-          <aside className="glass-card min-h-0 overflow-y-auto rounded-lg p-2">
-            {groups.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => navigate(`/groups/${g.id}`)}
-                className={cx("w-full rounded-[14px] px-3 py-2.5 text-left", detail?.group.id === g.id ? "bg-surface shadow-sm" : "hover:bg-surface/60")}
-              >
-                <span className="flex items-center justify-between gap-2">
-                  <span className="truncate text-base font-semibold text-ink">{g.name}</span>
-                  {g.activeTasks > 0 && <Pill tone="accent">{g.activeTasks} aktif</Pill>}
-                </span>
-                <span className="mt-0.5 block truncate text-sm text-ink-2">{g.memberCount} anggota{g.lastMessage ? ` · ${g.lastMessage}` : ""}</span>
-              </button>
-            ))}
-          </aside>
+        <div className="relative mt-4 flex min-h-0 flex-1 gap-3 pb-5">
+          {mode !== "narrow" && (listCollapsed ? listRail() : listExpanded(false))}
 
-          {/* Timeline + composer */}
-          <section className="glass-card flex min-h-0 flex-col rounded-lg">
+          {/* Timeline + composer: kolom dominan, konten dibatasi 880px di tengah. */}
+          <section data-grup-timeline className="glass-card flex min-h-0 min-w-0 flex-1 flex-col rounded-lg">
             {detail ? (
               <>
-                <header className="border-b border-line px-5 py-3">
-                  <h2 className="text-md font-semibold text-ink">{detail.group.name}</h2>
-                  <p className="truncate text-sm text-ink-2">{detail.group.description || `${detail.members.length} anggota`}</p>
-                </header>
-                <div className="scroll-area min-h-0 flex-1 overflow-y-auto px-5 py-4">
-                  <div className="flex flex-col gap-3">
-                    {detail.messages.map((m) => {
-                      const sender = detail.members.find((member) => member.employeeId === m.senderEmployeeId);
-                      return (
-                      <article key={m.id} className={cx("max-w-[85%] rounded-[16px] px-4 py-3", m.kind === "user" ? "self-end bg-ink text-on-ink" : "self-start bg-surface text-ink shadow-sm")}>
-                        <div className={cx("flex items-center gap-2 text-xs font-semibold", m.kind === "user" ? "text-on-ink/80" : "text-ink-2")}>
-                          {sender && <EmployeeAvatar avatar={sender.avatar} size={22} />}
-                          <span>{m.senderName}{sender ? ` @${sender.employeeHandle}` : ""}</span>
-                          {m.kind === "employee" && <Pill tone="ok">Anggota</Pill>}
-                          <time className="font-normal opacity-70">{time(m.createdAt)}</time>
-                        </div>
-                        <p className="mt-1 whitespace-pre-wrap break-words text-base leading-relaxed">{m.body}</p>
-                      </article>
-                      );
-                    })}
-                    <div ref={bottomRef} />
+                <header className="flex items-start gap-2 border-b border-line px-4 py-3">
+                  {mode === "narrow" && (
+                    <IconButton
+                      ref={listToggleRef}
+                      label="Buka daftar grup"
+                      aria-expanded={listDrawerOpen}
+                      aria-controls="grup-daftar-drawer"
+                      onClick={() => setListDrawerOpen((v) => !v)}
+                    >
+                      <MessagesSquare className="size-5" aria-hidden />
+                    </IconButton>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-md font-semibold text-ink">{detail.group.name}</h2>
+                    <p className="truncate text-sm text-ink-2">{detail.group.description || `${detail.members.length} anggota`}</p>
+                    <p className="mt-1 flex items-center gap-2 text-xs text-ink-2">
+                      <span className="flex -space-x-1.5" aria-hidden>
+                        {detail.members.slice(0, 5).map((m) => (
+                          <EmployeeAvatar key={m.employeeId} avatar={m.avatar} size={20} className="ring-2 ring-surface" />
+                        ))}
+                      </span>
+                      {detail.members.length} anggota · {detail.summary.active + detail.summary.blocked + detail.summary.review} tugas berjalan
+                    </p>
                   </div>
-                </div>
-                <div className="border-t border-line p-4">
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {detail.members.map((m) => {
-                      const alias = mentionAliases(m)[0] ?? m.employeeHandle;
-                      return (
-                        <button
-                          key={m.employeeId}
-                          type="button"
-                          className="rounded-full bg-ink/5 px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-ink/10 hover:text-ink"
-                          onClick={() => setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}@${alias} `)}
-                        >
-                          @{alias}
-                        </button>
-                      );
-                    })}
+                  <Button
+                    ref={inspectorToggleRef}
+                    size="sm"
+                    variant={inspectorVisible ? "primary" : "secondary"}
+                    icon={<PanelRight className="size-4" aria-hidden />}
+                    aria-expanded={inspectorVisible}
+                    aria-controls="grup-inspector"
+                    aria-label={inspectorVisible ? "Tutup panel grup" : "Buka panel grup"}
+                    onClick={toggleInspector}
+                  >
+                    Panel
+                  </Button>
+                </header>
+
+                <div className="relative min-h-0 flex-1">
+                  <div
+                    ref={scrollRef}
+                    onScroll={onTimelineScroll}
+                    role="log"
+                    aria-label="Timeline grup"
+                    className="scroll-area h-full overflow-y-auto px-4 py-4"
+                  >
+                    <div className="mx-auto flex w-full max-w-[880px] flex-col gap-3">
+                      {detail.messages.map((m) => {
+                        const sender = detail.members.find((member) => member.employeeId === m.senderEmployeeId);
+                        return (
+                          <article key={m.id} className={cx("max-w-[85%] rounded-[16px] px-4 py-3", m.kind === "user" ? "self-end bg-ink text-on-ink" : "self-start bg-surface text-ink shadow-sm")}>
+                            <div className={cx("flex items-center gap-2 text-xs font-semibold", m.kind === "user" ? "text-on-ink/80" : "text-ink-2")}>
+                              {sender && <EmployeeAvatar avatar={sender.avatar} size={22} />}
+                              <span className="min-w-0">
+                                <span className="block truncate">{m.senderName}</span>
+                                {sender && <span className="block truncate font-normal opacity-80">@{sender.employeeHandle}</span>}
+                              </span>
+                              {m.kind === "employee" && <Pill tone="ok">Anggota</Pill>}
+                              <time className="ml-auto shrink-0 font-normal opacity-70">{time(m.createdAt)}</time>
+                            </div>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-base leading-relaxed">{m.body}</p>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {hasNew && (
                     <button
                       type="button"
-                      className="rounded-full bg-ink px-2.5 py-1 text-xs font-medium text-on-ink"
-                      onClick={() => setDraft("Prioritas: tinggi\nMasalah inti: \nHasil/bukti selesai: \n@juno rencanakan dan bagi tugas sesuai role. Fokus masalah terpenting dulu; laporkan BLOCKED bila ada kendala.")}
+                      onClick={scrollToBottom}
+                      className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-ink px-3.5 py-2 text-sm font-medium text-on-ink shadow-pop hover:bg-ink/90"
                     >
-                      Template workflow
+                      <ArrowDown className="size-4" aria-hidden />
+                      Pesan baru
                     </button>
-                    <span className="px-1 py-1 text-xs text-ink-3">Tag anggota untuk tugas. Employee dapat handoff dengan baris @handle: tugas. @all hanya pengumuman.</span>
-                  </div>
-                  <div className="flex items-end gap-2">
-                    <textarea
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          void send();
-                        }
-                      }}
-                      rows={3}
-                      placeholder="Tulis perintah gotong royong… contoh: @juno bagi tugas, @baxter UI, @pepper API, @merlin review, @pax dokumentasi"
-                      aria-label="Pesan grup"
-                      className="min-h-16 flex-1 resize-none rounded-[14px] border border-line-strong bg-surface px-3 py-2.5 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                    />
-                    <Button variant="primary" loading={sending} disabled={!draft.trim()} icon={<Send className="size-4" />} onClick={() => void send()}>
-                      Kirim
-                    </Button>
+                  )}
+                </div>
+
+                <div className="border-t border-line px-4 py-3">
+                  <div className="mx-auto w-full max-w-[880px]">
+                    <div className="grup-chip-row mb-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="Tag anggota">
+                      {detail.members.map((m) => {
+                        const alias = mentionAliases(m)[0] ?? m.employeeHandle;
+                        return (
+                          <button
+                            key={m.employeeId}
+                            type="button"
+                            className="shrink-0 whitespace-nowrap rounded-full bg-ink/5 px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-ink/10 hover:text-ink"
+                            onClick={() => appendMention(alias)}
+                          >
+                            @{alias}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className="shrink-0 whitespace-nowrap rounded-full bg-ink px-2.5 py-1 text-xs font-medium text-on-ink"
+                        onClick={() => setDraft("Prioritas: tinggi\nMasalah inti: \nHasil/bukti selesai: \n@juno rencanakan dan bagi tugas sesuai role. Fokus masalah terpenting dulu; laporkan BLOCKED bila ada kendala.")}
+                      >
+                        Template workflow
+                      </button>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        ref={composerRef}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            void send();
+                          }
+                        }}
+                        rows={2}
+                        placeholder="Tulis perintah gotong royong… contoh: @juno bagi tugas, @baxter UI, @pepper API, @merlin review, @pax dokumentasi"
+                        aria-label="Pesan grup"
+                        className="max-h-32 min-h-11 flex-1 resize-none overflow-y-auto rounded-[14px] border border-line-strong bg-surface px-3 py-2.5 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      />
+                      <Button variant="primary" loading={sending} disabled={!draft.trim()} icon={<Send className="size-4" />} onClick={() => void send()}>
+                        Kirim
+                      </Button>
+                    </div>
+                    <p className="mt-1.5 text-xs text-ink-3">
+                      Enter kirim · Shift+Enter baris baru · Tag anggota untuk tugas. Employee dapat handoff dengan baris @handle: tugas. @all hanya pengumuman.
+                    </p>
                   </div>
                 </div>
               </>
@@ -296,113 +790,20 @@ export function Groups() {
             )}
           </section>
 
-          {/* Anggota + kartu tugas */}
-          <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-            <section className="glass-card rounded-lg p-4">
-              <h3 className="text-base font-semibold text-ink">Papan Gotong Royong</h3>
-              {detail ? (
-                <>
-                  <div className="mt-3 grid grid-cols-4 gap-2 text-center">
-                    <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.active}</div><div className="text-xs text-ink-2">Aktif</div></div>
-                    <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.done}</div><div className="text-xs text-ink-2">DONE</div></div>
-                    <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.failed}</div><div className="text-xs text-ink-2">Gagal</div></div>
-                    <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.handoffs}</div><div className="text-xs text-ink-2">Handoff</div></div>
-                  </div>
-                  <p className="mt-2 text-center text-xs text-ink-2">{detail.summary.blocked} terhambat · {detail.summary.review} menunggu review</p>
-                  <ul className="mt-3 flex flex-col gap-1.5">
-                    {detail.members.map((m) => {
-                      const stats = detail.summary.members.find((x) => x.employeeId === m.employeeId);
-                      return (
-                        <li key={m.employeeId} className="flex items-center justify-between gap-2 text-sm">
-                          <span className="flex min-w-0 items-center gap-2"><EmployeeAvatar avatar={m.avatar} size={24} /><span className="truncate font-medium text-ink">{m.employeeName}</span></span>
-                          <span className="shrink-0 text-xs text-ink-2">{stats?.active ?? 0} aktif · {stats?.done ?? 0} DONE · {stats?.failed ?? 0} gagal</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
-              ) : <p className="mt-2 text-sm text-ink-2">Pilih grup untuk melihat ringkasan.</p>}
-            </section>
+          {mode === "wide" && inspectorOpen && inspector(false)}
 
-                        <section className="glass-card rounded-lg p-4">
-              <h3 className="text-base font-semibold text-ink">Aturan Workflow</h3>
-              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
-                <li>Prioritas masalah terpenting dulu; yang tidak relevan ditunda.</li>
-                <li>Setiap employee bekerja sesuai role; kendala dilaporkan spesifik dengan dampak dan bukti.</li>
-                <li>Juno mandor mengoordinasikan dan memverifikasi; tim menyelesaikan bagian masing-masing.</li>
-                <li>Status: Prioritas → CLAIM → Bekerja → Terhambat/Menunggu review → DONE/Gagal.</li>
-                <li>Selesai berarti masalah inti tertuntaskan, bukti/test ada, review bila relevan, risiko sisa dicatat.</li>
-              </ul>
-            </section>
-
-<section className="glass-card rounded-lg p-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-semibold text-ink">Anggota</h3>
-                {nonMembers.length > 0 && (
-                  <Button size="sm" icon={<UserPlus className="size-3.5" />} onClick={() => setAdding((v) => !v)}>Tambah</Button>
-                )}
-              </div>
-              <ul className="mt-3 flex flex-col gap-2">
-                {(detail?.members ?? []).map((m) => (
-                  <li key={m.employeeId} className="flex items-center gap-2.5">
-                    <EmployeeAvatar avatar={m.avatar} size={34} />
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-semibold text-ink">{m.employeeName}</span>
-                      <span className="block truncate text-xs text-ink-2">@{m.employeeHandle}{m.role ? ` · ${m.role}` : ""}</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              {adding && (
-                <div className="mt-3 flex flex-col gap-1.5 border-t border-line pt-3">
-                  {nonMembers.map((e) => (
-                    <button key={e.id} type="button" className="flex items-center gap-2 rounded-[12px] px-2 py-1.5 text-left text-sm text-ink hover:bg-surface" onClick={() => void addMembers([e.id])}>
-                      <EmployeeAvatar avatar={e.avatar} size={26} /> {e.name} <span className="text-ink-3">@{e.handle}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="glass-card rounded-lg p-4">
-              <h3 className="text-base font-semibold text-ink">Kartu Tugas</h3>
-              {(detail?.tasks.length ?? 0) === 0 ? (
-                <p className="mt-2 text-sm text-ink-2">Belum ada tugas. Tag anggota di composer untuk membuat tugas nyata.</p>
-              ) : (
-                <ul className="mt-3 flex flex-col gap-2.5">
-                  {detail!.tasks.map((t) => (
-                    <li key={t.id} className="rounded-[14px] bg-surface p-3 shadow-sm">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="min-w-0 text-sm font-semibold text-ink">{t.title}</span>
-                        <Pill tone={TONE[t.status]}>{GROUP_TASK_LABEL[t.status]}</Pill>
-                      </div>
-                      <p className="mt-1 text-xs text-ink-2">
-                        {t.employeeName}{t.employeeTaskCode ? ` · ${t.employeeTaskCode}` : ""} · {time(t.createdAt)}
-                      </p>
-                      {t.parentGroupTaskId && (
-                        <p className="mt-1 text-xs font-medium text-ink-2">
-                          Rantai handoff {t.handoffDepth}/5{t.handoffFromName ? ` · dari ${t.handoffFromName}` : ""}
-                        </p>
-                      )}
-                      <p className="mt-1 text-xs text-ink-2">Prioritas: {t.priority}{t.followUpOwner ? ` · Tindak lanjut: ${t.followUpOwner}` : ""}</p>
-                      {t.blocker && <p className="mt-1.5 break-words text-sm text-danger-ink">{t.status === "review" ? "Review" : "Blocker"}: {t.blocker}</p>}
-                      {t.error && <p className="mt-1.5 break-words text-sm text-danger-ink">{t.error}</p>}
-                      {(['claim','working','blocked','review'].includes(t.status)) && (
-                        <Button
-                          size="sm"
-                          className="mt-2"
-                          icon={<Square className="size-3.5" />}
-                          onClick={() => void call<GroupDetail>("group.cancelTask", { groupTaskId: t.id }).then(setDetail).catch(() => undefined)}
-                        >
-                          Hentikan
-                        </Button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </aside>
+          {(listDrawerOpen || inspectorDrawerOpen) && (
+            <div
+              aria-hidden
+              className="fixed inset-0 z-40 bg-scrim"
+              onClick={() => {
+                if (inspectorDrawerOpen) closeInspectorDrawer();
+                else closeListDrawer();
+              }}
+            />
+          )}
+          {mode === "narrow" && listDrawerOpen && listExpanded(true)}
+          {mode !== "wide" && inspectorDrawerOpen && inspector(true)}
         </div>
       )}
     </div>
