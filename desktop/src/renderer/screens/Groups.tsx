@@ -33,6 +33,10 @@ const requestId = () => `group-${Date.now()}-${Math.random().toString(36).slice(
 /** Jarak dari bawah (px) yang masih dianggap "sedang mengikuti pesan terbaru". */
 const NEAR_BOTTOM_PX = 140;
 
+/** Elemen yang bisa menerima fokus keyboard di dalam drawer (untuk focus trap). */
+const DRAWER_FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 type ViewportMode = "wide" | "mid" | "narrow";
 type InspectorTab = "ringkasan" | "tugas" | "anggota" | "aturan";
 
@@ -92,6 +96,14 @@ export function Groups() {
   const listToggleRef = useRef<HTMLButtonElement>(null);
   const inspectorToggleRef = useRef<HTMLButtonElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const listCollapseRef = useRef<HTMLButtonElement>(null);
+  const railExpandRef = useRef<HTMLButtonElement>(null);
+  const creatingNameRef = useRef<HTMLInputElement>(null);
+  const listPanelRef = useRef<HTMLElement>(null);
+  const inspectorPanelRef = useRef<HTMLElement>(null);
+  // Zona panel yang terakhir memegang fokus; dipakai memulihkan fokus bila resize
+  // melewati breakpoint meng-unmount panel itu (fokus jatuh ke body tanpa focusin baru).
+  const focusZoneRef = useRef<"daftar" | "inspector" | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const nearBottomRef = useRef(true);
   const prevGroupRef = useRef<string | null>(null);
@@ -147,11 +159,41 @@ export function Groups() {
     }
   }, [employees, picked.size]);
 
-  // Pindah breakpoint: drawer overlay selalu mulai tertutup, timeline tidak pernah tertutup panel.
+  // Catat panel mana yang memegang fokus; fokus di luar panel (composer, toggle) mengosongkannya.
   useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target as Node | null;
+      if (t && listPanelRef.current?.contains(t)) focusZoneRef.current = "daftar";
+      else if (t && inspectorPanelRef.current?.contains(t)) focusZoneRef.current = "inspector";
+      else focusZoneRef.current = null;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  /** Pulihkan fokus ke tombol pengganti hanya bila elemen yang fokus ter-unmount (fokus jatuh ke body). */
+  const restoreFocusSoon = useCallback((ref: { current: HTMLElement | null }) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body) ref.current?.focus({ preventScroll: true });
+    }));
+  }, []);
+
+  // Pindah breakpoint: drawer overlay selalu mulai tertutup, timeline tidak pernah tertutup panel.
+  // Bila fokus sedang di dalam panel yang ter-unmount karena resize, fokus dipulihkan ke tombol
+  // toggle panel itu di mode baru, bukan dibiarkan jatuh ke body.
+  const prevModeRef = useRef(mode);
+  useEffect(() => {
+    if (prevModeRef.current === mode) return;
+    prevModeRef.current = mode;
+    const zone = focusZoneRef.current;
     setListDrawerOpen(false);
     setInspectorDrawerOpen(false);
-  }, [mode]);
+    if (zone === "inspector") restoreFocusSoon(inspectorToggleRef);
+    else if (zone === "daftar") {
+      restoreFocusSoon(mode === "narrow" ? listToggleRef : listCollapsed ? railExpandRef : listCollapseRef);
+    }
+  }, [mode, listCollapsed, restoreFocusSoon]);
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -215,16 +257,39 @@ export function Groups() {
     listToggleRef.current?.focus();
   }, []);
 
-  // Esc menutup drawer/inspector overlay (yang paling atas dulu) dan mengembalikan fokus ke tombolnya.
+  // Esc menutup drawer overlay (yang paling atas dulu) dan mengembalikan fokus ke tombolnya;
+  // Tab/Shift+Tab terperangkap di dalam drawer teratas (focus trap) selama drawer terbuka.
   useEffect(() => {
     if (!listDrawerOpen && !inspectorDrawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (inspectorDrawerOpen) closeInspectorDrawer();
-      else closeListDrawer();
+      if (e.key === "Escape") {
+        if (inspectorDrawerOpen) closeInspectorDrawer();
+        else closeListDrawer();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const panel = inspectorDrawerOpen ? inspectorPanelRef.current : listPanelRef.current;
+      if (!panel) return;
+      const focusable = [...panel.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE)].filter(
+        (el) => el.getClientRects().length > 0,
+      );
+      if (!focusable.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey && (active === first || !active || !panel.contains(active))) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!e.shiftKey && (active === last || !active || !panel.contains(active))) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [listDrawerOpen, inspectorDrawerOpen, closeInspectorDrawer, closeListDrawer]);
 
   // Drawer yang baru terbuka menerima fokus di tombol tutupnya.
@@ -269,9 +334,11 @@ export function Groups() {
   };
 
   const openCreating = () => {
+    const fromDrawer = listDrawerOpen || inspectorDrawerOpen;
     setListDrawerOpen(false);
     setInspectorDrawerOpen(false);
     setCreating(true);
+    if (fromDrawer) restoreFocusSoon(creatingNameRef);
   };
 
   const appendMention = (alias: string) => {
@@ -288,7 +355,7 @@ export function Groups() {
   const nonMembers = employees.filter((e) => !memberIds.has(e.id));
 
   // ---------------------------------------------------------------- daftar grup (expanded / rail / drawer)
-  const groupButton = (g: ChatGroup) => (
+  const groupButton = (g: ChatGroup, inDrawer = false) => (
     <button
       key={g.id}
       type="button"
@@ -296,6 +363,8 @@ export function Groups() {
       onClick={() => {
         setListDrawerOpen(false);
         navigate(`/groups/${g.id}`);
+        // Tombol pilihan ter-unmount bersama drawer; fokus dipulihkan ke tombol daftar di header.
+        if (inDrawer) restoreFocusSoon(listToggleRef);
       }}
       className={cx("w-full rounded-[14px] px-3 py-2.5 text-left", detail?.group.id === g.id ? "bg-surface shadow-sm" : "hover:bg-surface/60")}
     >
@@ -310,7 +379,10 @@ export function Groups() {
   // Drawer daftar digeser 92px: sidebar app (collapsed di <1280px) berada di atas stacking context main.
   const listExpanded = (inDrawer: boolean): ReactNode => (
     <aside
+      ref={listPanelRef}
       id={inDrawer ? "grup-daftar-drawer" : "grup-daftar"}
+      role={inDrawer ? "dialog" : undefined}
+      aria-modal={inDrawer || undefined}
       aria-label="Daftar grup"
       className={cx(
         "flex min-h-0 flex-col rounded-lg",
@@ -327,18 +399,22 @@ export function Groups() {
           </IconButton>
         ) : (
           <IconButton
+            ref={listCollapseRef}
             size="sm"
             label="Ciutkan daftar grup"
             aria-expanded={!listCollapsed}
             aria-controls="grup-daftar"
-            onClick={() => preserveReading(() => setListCollapsed(true))}
+            onClick={() => preserveReading(() => {
+              setListCollapsed(true);
+              restoreFocusSoon(railExpandRef);
+            })}
           >
             <PanelLeftClose className="size-4" aria-hidden />
           </IconButton>
         )}
       </div>
       <div className="scroll-area min-h-0 flex-1 overflow-y-auto p-2 pt-1">
-        {groups.map(groupButton)}
+        {groups.map((g) => groupButton(g, inDrawer))}
       </div>
       <div className="border-t border-line p-2">
         <Button className="w-full" icon={<Plus className="size-4" />} onClick={openCreating}>
@@ -349,12 +425,16 @@ export function Groups() {
   );
 
   const listRail = (): ReactNode => (
-    <aside id="grup-daftar" aria-label="Daftar grup" className="glass-card flex w-[68px] shrink-0 flex-col items-center gap-2 rounded-lg py-2">
+    <aside ref={listPanelRef} id="grup-daftar" aria-label="Daftar grup" className="glass-card flex w-[68px] shrink-0 flex-col items-center gap-2 rounded-lg py-2">
       <IconButton
+        ref={railExpandRef}
         label="Buka daftar grup"
         aria-expanded={!listCollapsed}
         aria-controls="grup-daftar"
-        onClick={() => preserveReading(() => setListCollapsed(false))}
+        onClick={() => preserveReading(() => {
+          setListCollapsed(false);
+          restoreFocusSoon(listCollapseRef);
+        })}
       >
         <PanelLeft className="size-5" aria-hidden />
       </IconButton>
@@ -417,8 +497,19 @@ export function Groups() {
 
   const inspector = (inDrawer: boolean): ReactNode => (
     <aside
+      ref={inspectorPanelRef}
       id="grup-inspector"
+      role={inDrawer ? "dialog" : undefined}
+      aria-modal={inDrawer || undefined}
       aria-label="Panel grup"
+      onKeyDown={inDrawer ? undefined : (e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        preserveReading(() => {
+          setInspectorOpen(false);
+          restoreFocusSoon(inspectorToggleRef);
+        });
+      }}
       className={cx(
         "flex min-h-0 flex-col rounded-lg",
         inDrawer
@@ -432,7 +523,10 @@ export function Groups() {
           ref={inDrawer ? drawerCloseRef : undefined}
           size="sm"
           label="Tutup panel grup"
-          onClick={() => (inDrawer ? closeInspectorDrawer() : preserveReading(() => setInspectorOpen(false)))}
+          onClick={() => (inDrawer ? closeInspectorDrawer() : preserveReading(() => {
+            setInspectorOpen(false);
+            restoreFocusSoon(inspectorToggleRef);
+          }))}
         >
           <X className="size-4" aria-hidden />
         </IconButton>
@@ -598,7 +692,7 @@ export function Groups() {
           <div className="grid gap-3 md:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
               Nama grup
-              <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="Tim Muse" />
+              <TextInput ref={creatingNameRef} value={name} onChange={(e) => setName(e.target.value)} placeholder="Tim Muse" />
             </label>
             <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
               Deskripsi

@@ -72,6 +72,37 @@ describe("P0 Grup Chat UI/UX", () => {
     expect(src).toContain("rows={2}");
   });
 
+  it("keyboard: drawer modal dengan focus trap Tab/Shift+Tab yang melingkar di drawer teratas", () => {
+    // Kedua drawer (daftar + inspector) berdialog modal; panel inline bukan dialog.
+    expect(src.match(/role=\{inDrawer \? "dialog" : undefined\}/g)).toHaveLength(2);
+    expect(src.match(/aria-modal=\{inDrawer \|\| undefined\}/g)).toHaveLength(2);
+    expect(src).toContain("DRAWER_FOCUSABLE");
+    expect(src).toContain('if (e.key !== "Tab") return;');
+    // Shift+Tab di elemen pertama / fokus di luar drawer -> elemen terakhir; Tab di terakhir -> pertama.
+    expect(src).toContain("e.shiftKey && (active === first");
+    expect(src).toContain("!e.shiftKey && (active === last");
+    expect(src).toContain("!panel.contains(active)");
+    expect(src).toContain("inspectorDrawerOpen ? inspectorPanelRef.current : listPanelRef.current");
+  });
+
+  it("keyboard: pemulihan fokus toggle rail, tutup inspector inline, resize dari drawer, pilihan grup dari drawer", () => {
+    // Collapse -> fokus tombol expand di rail; expand -> fokus tombol collapse di daftar.
+    expect(src).toContain("ref={listCollapseRef}");
+    expect(src).toContain("ref={railExpandRef}");
+    expect(src).toContain("restoreFocusSoon(railExpandRef)");
+    expect(src).toContain("restoreFocusSoon(listCollapseRef)");
+    // Tutup inspector inline (X maupun Esc dari dalam panel) -> fokus tombol Panel.
+    expect(src.match(/restoreFocusSoon\(inspectorToggleRef\)/g)?.length).toBeGreaterThanOrEqual(2);
+    // Pilihan grup dari drawer daftar -> fokus tombol daftar di header.
+    expect(src).toContain("if (inDrawer) restoreFocusSoon(listToggleRef)");
+    // Resize melewati breakpoint saat fokus di panel: zona fokus terakhir dipulihkan ke toggle mode baru.
+    expect(src).toContain("focusZoneRef");
+    expect(src).toContain("prevModeRef");
+    expect(src).toContain('mode === "narrow" ? listToggleRef : listCollapsed ? railExpandRef : listCollapseRef');
+    // Pemulihan hanya bila fokus benar-benar hilang ke body, tidak merebut fokus yang masih hidup.
+    expect(src).toContain("active === document.body");
+  });
+
   it("kontrak data grup tidak berubah dan tidak ada backend baru", () => {
     for (const cmd of ["group.list", "group.detail", "group.create", "group.send", "group.addMembers", "group.cancelTask"]) {
       expect(src).toContain(`"${cmd}"`);
