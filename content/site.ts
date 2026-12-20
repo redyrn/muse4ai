@@ -33,11 +33,26 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.7",
+  "date": "2026-12-20",
+  "bytes": 176209485,
+  "sha256": "4E3E4A10D0BBCF2431527AC40B455BE01D702BA4D8012F8A9607ABE070D67390",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.7/Muse4AI-2.1.1-beta.7-Setup-win-x64.exe",
+  "notes": [
+    {
+      "en": "Grup Chat team workspace: tag employees, replies and CLAIM/Bekerja/DONE/Gagal cards return to a persistent timeline, structured handoffs between members, Papan Gotong Royong, and workflow rules.",
+      "vi": "Grup Chat: tag employee, balasan dan status CLAIM/Bekerja/DONE/Gagal kembali ke timeline persisten, handoff terstruktur antaranggota, Papan Gotong Royong, dan aturan workflow.",
+      "zh": "Grup Chat team workspace with employee tags, persistent timeline, structured handoffs, and workflow rules.",
+      "ja": "Grup Chat team workspace with employee tags, persistent timeline, structured handoffs, and workflow rules."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.6",
   "date": "2026-12-20",
-  "bytes": null,
-  "sha256": null,
-  "url": null,
+  "bytes": 176172924,
+  "sha256": "457A93873E768268CE0C249FE8AE1362524F5FFAB5191A62C4B614218D802047",
+  "url": "https://github.com/redyrn/muse4ai/releases/download/v2.1.1-beta.6/Muse4AI-2.1.1-beta.6-Setup-win-x64.exe",
   "notes": [
     {
       "en": "Fork update fix: Check now follows the GitHub release redirect instead of cancelling it, and only accepts the final asset host.",

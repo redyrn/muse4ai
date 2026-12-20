@@ -5,9 +5,17 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.7 — 2026-12-20
+
+- Grup Chat team workspace: tag employees, replies and CLAIM/Bekerja/DONE/Gagal cards return to a persistent timeline, structured handoffs between members, Papan Gotong Royong, and workflow rules.
+
+Installer `Muse4AI-2.1.1-beta.7-Setup-win-x64.exe` · 176.2 MB · SHA-256 `4E3E4A10D0BBCF2431527AC40B455BE01D702BA4D8012F8A9607ABE070D67390`
+
 ## 2.1.1-beta.6 — 2026-12-20
 
 - Fork update fix: Check now follows the GitHub release redirect instead of cancelling it, and only accepts the final asset host.
+
+Installer `Muse4AI-2.1.1-beta.6-Setup-win-x64.exe` · 176.2 MB · SHA-256 `457A93873E768268CE0C249FE8AE1362524F5FFAB5191A62C4B614218D802047`
 
 ## 2.1.1-beta.5 — 2026-12-20
 

@@ -107,6 +107,22 @@ describe("group mention rules", () => {
     expect(parseGroupMentions("@tidakada halo", members)).toEqual([]);
   });
 
+  it("does not direct-tag the target of a quoted handoff line (field regression 2026-12-20)", () => {
+    const fieldMessage = [
+      "@frontend-tim-muse Ini uji handoff Grup Chat. Balas singkat CLAIM Baxter dan DONE Baxter, lalu wajib tambahkan baris handoff persis berikut:",
+      "@qa-reviewer-tim-muse: review hasil uji handoff Grup Chat dan balas CLAIM Merlin lalu DONE Merlin.",
+    ].join("\n");
+    expect(parseGroupMentions(fieldMessage, members).map((m) => m.employeeName)).toEqual(["Baxter"]);
+    // Same instruction written inline on one line.
+    expect(parseGroupMentions(
+      "@frontend-tim-muse uji handoff, tambahkan baris handoff persis: @qa-reviewer-tim-muse: review hasilnya",
+      members,
+    ).map((m) => m.employeeName)).toEqual(["Baxter"]);
+    // A direct tag outside the handoff line still works alongside it.
+    expect(parseGroupMentions("@baxter UI\n@pepper API\n@merlin: review nanti", members).map((m) => m.employeeName))
+      .toEqual(["Baxter", "Pepper"]);
+  });
+
   it("parses structured handoffs only to other members, deduped, never @all", () => {
     const parsed = parseGroupHandoffs([
       "DONE — UI selesai, bukti test lulus.",
@@ -259,6 +275,33 @@ describe("GroupService Fase 1", () => {
     reopened.db.close();
   });
 
+
+  it("field scenario: quoted handoff creates no direct Merlin task, Baxter's reply hands off once", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim Muse Redy", employeeIds: EMPLOYEES.map((e) => e.id) });
+    const sent = svc.send(created.group.id, [
+      "@frontend-tim-muse Ini uji handoff Grup Chat. Balas singkat CLAIM Baxter dan DONE Baxter, lalu wajib tambahkan baris handoff persis berikut:",
+      "@qa-reviewer-tim-muse: review hasil uji handoff Grup Chat dan balas CLAIM Merlin lalu DONE Merlin.",
+    ].join("\n"), "req-field-handoff-1");
+    // Only Baxter gets a direct task; Merlin must not be tasked twice.
+    expect(sent.tasks.map((t) => t.employeeName)).toEqual(["Baxter"]);
+    expect(h.fake.tasks.size).toBe(1);
+    const baxter = h.fake.tasks.get("V-0001")!;
+    baxter.state = "done";
+    h.fake.answers.set("V-0001", [
+      "CLAIM Baxter",
+      "DONE Baxter",
+      "@qa-reviewer-tim-muse: review hasil uji handoff Grup Chat dan balas CLAIM Merlin lalu DONE Merlin.",
+    ].join("\n"));
+    svc.syncTaskSeq(baxter.seq);
+    const detail = svc.detail(created.group.id);
+    expect(detail.tasks.map((t) => t.employeeName).sort()).toEqual(["Baxter", "Merlin"]);
+    expect(detail.tasks.find((t) => t.employeeName === "Merlin")).toMatchObject({ handoffDepth: 1, handoffFromName: "Baxter", status: "claim" });
+    expect(detail.summary.handoffs).toBe(1);
+    expect(h.fake.tasks.size).toBe(2);
+    h.db.close();
+  });
 
   it("blocked employee reports blocker, hands off to the right member, and card shows follow-up owner", () => {
     const h = openGroupStore();

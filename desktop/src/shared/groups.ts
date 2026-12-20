@@ -126,15 +126,29 @@ export function mentionAliases(m: Pick<GroupMember, "employeeName" | "employeeHa
 }
 
 /**
- * Members tagged in a message, in tag order, each once. `@all` is an announcement in Fase 1 and
- * deliberately creates no employee task (anti-loop rule from the blueprint).
+ * Members tagged directly in a user message, in tag order, each once. `@all` is an announcement
+ * and deliberately creates no employee task (anti-loop rule from the blueprint).
+ *
+ * A structured handoff example (`@handle: tugas`) quoted in the user's instruction is not a
+ * direct tag: the employee receiving the direct task creates that handoff from their reply.
+ * Ignoring it here prevents the handoff target from also receiving a duplicate direct task
+ * (field bug 2026-12-20). Employee replies still go through parseGroupHandoffs unchanged.
  */
 export function parseGroupMentions(text: string, members: readonly GroupMember[]): GroupMember[] {
   const byAlias = new Map<string, GroupMember>();
   for (const m of members) for (const a of mentionAliases(m)) if (!byAlias.has(a)) byAlias.set(a, m);
+  const directText = text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*@[a-zA-Z0-9][a-zA-Z0-9_-]*\s*:/.test(line))
+    .map((line) => {
+      // Inline quoted handoff, e.g. "tambahkan baris handoff persis: @merlin: review ...".
+      const quoted = /\bhandoff\b[^@\n]*\s(@[a-zA-Z0-9][a-zA-Z0-9_-]*\s*:.*)$/i.exec(line);
+      return quoted ? line.slice(0, quoted.index + quoted[0].length - quoted[1].length) : line;
+    })
+    .join("\n");
   const out: GroupMember[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(/(?:^|\s)@([a-zA-Z0-9][a-zA-Z0-9_-]*)/g)) {
+  for (const match of directText.matchAll(/(?:^|\s)@([a-zA-Z0-9][a-zA-Z0-9_-]*)/g)) {
     const alias = fold(match[1]).replace(/_/g, "-");
     if (alias === "all") continue;
     const member = byAlias.get(alias) ?? byAlias.get(alias.replace(/-/g, ""));
