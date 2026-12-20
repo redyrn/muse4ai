@@ -5,7 +5,7 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
-## 2.1.1-beta.14 — 2026-12-20
+## 2.1.1-beta.16 — 2026-12-20
 
 - Grup queue cleanup: Bekukan Grup always cancels every active task and sync never resurrects cancelled tasks, Bersihkan antrean lama archives cancelled/failed/duplicate tasks without deleting the timeline, handoffs are capped by active tasks per group while Redy's direct review/decision messages are never budget-locked, task cards stay readable, and Multica Fase 1 work-item owner, decision inbox, and steer are included.
 
