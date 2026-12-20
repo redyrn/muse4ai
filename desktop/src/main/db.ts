@@ -6,7 +6,7 @@ import path from "node:path";
 export type SqliteModule = typeof import("node:sqlite");
 export type Database = import("node:sqlite").DatabaseSync;
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /** WAL + synchronous=NORMAL: a committed write survives the app process being killed (AC-JOB-04). */
 export const CONNECTION_PRAGMAS = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;";
@@ -323,6 +323,30 @@ CREATE TABLE IF NOT EXISTS chat_group_artifacts(
   created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS chat_group_artifacts_group ON chat_group_artifacts(group_id, created_at);
 CREATE INDEX IF NOT EXISTS chat_group_artifacts_work ON chat_group_artifacts(work_item_id, kind);
+`,
+  // Multica Fase 1 (clean-room): work-item owner, decision inbox, steer queue.
+  // A steered task replies again in the same employee conversation, so the old
+  // one-result-per-task unique index gives way to per-turn client_request_id dedup.
+  13: `
+ALTER TABLE chat_group_work_items ADD COLUMN owner_employee_id TEXT;
+ALTER TABLE chat_group_tasks ADD COLUMN last_result_turn INTEGER;
+DROP INDEX IF EXISTS chat_group_messages_task_result;
+CREATE INDEX IF NOT EXISTS chat_group_messages_task ON chat_group_messages(group_task_id, kind);
+CREATE TABLE IF NOT EXISTS chat_group_decisions(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
+  kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open', critical INTEGER NOT NULL DEFAULT 0,
+  priority TEXT NOT NULL DEFAULT 'normal', dedup_key TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL, resolved_at INTEGER, evidence TEXT);
+CREATE INDEX IF NOT EXISTS chat_group_decisions_group ON chat_group_decisions(group_id, status, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_decisions_work ON chat_group_decisions(work_item_id, status);
+CREATE TABLE IF NOT EXISTS chat_group_steers(
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT NOT NULL,
+  text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+  client_request_id TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL, delivered_at INTEGER, error TEXT);
+CREATE INDEX IF NOT EXISTS chat_group_steers_task ON chat_group_steers(group_task_id, status, created_at);
+CREATE INDEX IF NOT EXISTS chat_group_steers_group ON chat_group_steers(group_id, created_at);
 `,
 };
 

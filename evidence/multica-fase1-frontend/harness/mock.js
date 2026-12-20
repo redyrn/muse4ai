@@ -52,7 +52,7 @@
     ],
     workItems: [
       { id: "w1", groupId: "g1", title: "Fase 1: work item + inbox keputusan + steer", goal: "Timeline Grup Chat tetap dominan. Papan/detail work item terpilih, tab Keputusan dengan badge/filter/resolusi, composer Koreksi tugas yang mengantre jujur, artefak menargetkan work item terpilih.", priority: "tinggi", status: "blocked", criteria: ["patch", "test", "review", "field"], evidenceKinds: ["patch", "test"], ownerEmployeeId: "em_baxter", ownerName: "Baxter", openDecisionCount: 1, taskCount: 2, doneTasks: 0, createdAt: now - 50 * min, updatedAt: now - 2 * min },
-      { id: "w2", groupId: "g1", title: "Backend data run + dedup keputusan", goal: "Pepper: data run, keputusan, dedup, keamanan berdasarkan kontrak Juno.", priority: "normal", status: "running", criteria: ["patch", "test", "review", "field"], evidenceKinds: ["test"], taskCount: 1, doneTasks: 0, createdAt: now - 40 * min, updatedAt: now - 9 * min }
+      { id: "w2", groupId: "g1", title: "Backend data run + dedup keputusan", goal: "Pepper: data run, keputusan, dedup, keamanan berdasarkan kontrak Juno.", priority: "normal", status: "running", criteria: ["patch", "test", "review", "field"], evidenceKinds: ["test"], ownerEmployeeId: "em_pepper", ownerName: "Pepper", openDecisionCount: 0, taskCount: 1, doneTasks: 0, createdAt: now - 40 * min, updatedAt: now - 9 * min }
     ],
     artifacts: [
       { id: "a1", groupId: "g1", workItemId: "w1", groupTaskId: "t1", name: "fase1-frontend.patch", kind: "patch", content: "Groups.tsx + groups-ui.test.ts saja; shared/backend/IPC tidak diubah.", createdBy: "Baxter", createdAt: now - 6 * min },
@@ -63,10 +63,10 @@
       { groupTaskId: "t3", workItemId: "w2", employeeName: "Pepper", blocker: "Nama IPC steer belum ada di kontrak.", followUpOwner: "Juno", createdAt: now - 30 * min, resolvedAt: now - 20 * min, evidence: "UI memakai group.send terikat groupTaskId + penjelasan antre; IPC steer backend menyusul Pepper/Juno." }
     ],
     decisions: [
-      { id: "d1", workItemId: "w1", groupTaskId: "t2", kind: "terhambat", title: "Keputusan: bekukan kontrak kanonis Fase 1", detail: "Kontrak basis branch fase 1 belum dibekukan Juno; implementasi UI menunggu kepastian f262412.", status: "open", critical: true, createdAt: now - 12 * min, resolvedAt: null, evidence: null }
+      { id: "d1", workItemId: "w1", groupTaskId: "t2", kind: "blocked", priority: "tinggi", title: "Keputusan: bekukan kontrak kanonis Fase 1", detail: "Kontrak basis branch fase 1 belum dibekukan Juno; implementasi UI menunggu kepastian f262412.", status: "open", critical: true, createdAt: now - 12 * min, resolvedAt: null, evidence: null }
     ],
     steers: [
-      { id: "s1", groupTaskId: "t1", workItemId: "w1", text: "Pakai nama IPC kanonis.", status: "queued", createdAt: now - 4 * min }
+      { id: "s1", groupId: "g1", groupTaskId: "t1", workItemId: "w1", text: "Pakai nama IPC kanonis.", status: "queued", clientRequestId: "steer-harness-1", createdAt: now - 4 * min, deliveredAt: null, error: null }
     ],
     summary: {
       active: 1, blocked: 1, review: 1, done: 0, failed: 0, cancelled: 0, handoffs: 1,

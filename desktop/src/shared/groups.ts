@@ -94,7 +94,21 @@ export type GroupWorkStatus = "planned" | "running" | "blocked" | "review" | "do
 export interface GroupWorkItem {
   id: string; groupId: string; title: string; goal: string; priority: GroupTaskPriority;
   status: GroupWorkStatus; criteria: string[]; evidenceKinds: string[];
+  ownerEmployeeId: string | null; ownerName: string | null; openDecisionCount: number;
   taskCount: number; doneTasks: number; createdAt: number; updatedAt: number;
+}
+export type GroupDecisionKind = "blocked" | "review" | "approval" | "critical";
+export interface GroupDecision {
+  id: string; groupId: string; workItemId: string | null; groupTaskId: string | null;
+  kind: GroupDecisionKind; title: string; detail: string;
+  status: "open" | "resolved"; critical: boolean; priority: GroupTaskPriority;
+  createdAt: number; resolvedAt: number | null; evidence: string | null;
+}
+export type GroupSteerStatus = "queued" | "sent" | "failed";
+export interface GroupSteer {
+  id: string; groupId: string; workItemId: string | null; groupTaskId: string;
+  text: string; status: GroupSteerStatus; clientRequestId: string;
+  createdAt: number; deliveredAt: number | null; error: string | null;
 }
 export interface GroupArtifact {
   id: string; groupId: string; workItemId: string | null; groupTaskId: string | null;
@@ -110,6 +124,8 @@ export interface GroupDetail {
   messages: GroupMessage[];
   tasks: GroupTask[];
   workItems: GroupWorkItem[];
+  decisions: GroupDecision[];
+  steers: GroupSteer[];
   artifacts: GroupArtifact[];
   blockers: GroupBlocker[];
   summary: GroupSummary;
@@ -300,6 +316,43 @@ export function parseGroupWorkflowSignal(text: string): GroupWorkflowSignal {
     if (review) return { status: "review", blocker: review[1].slice(0, 1000) };
   }
   return { status: null, blocker: null };
+}
+
+export interface GroupDecisionSignal {
+  kind: GroupDecisionKind;
+  detail: string;
+  critical: boolean;
+}
+
+/**
+ * Decision-inbox signals in an employee reply, one per explicit line:
+ * `BLOCKED:`/`TERHAMBAT:`, `MENUNGGU REVIEW:`/`REVIEW:`,
+ * `MENUNGGU PERSETUJUAN:`/`PERLU KEPUTUSAN:`/`APPROVAL:`, `KRITIS:`/`CRITICAL:`.
+ * Identical kind+detail lines in one reply collapse; persistence dedups across resyncs.
+ */
+export function parseGroupDecisionSignals(text: string, priority: GroupTaskPriority = "normal"): GroupDecisionSignal[] {
+  const patterns: [RegExp, GroupDecisionKind][] = [
+    [/^\s*(?:BLOCKED|TERHAMBAT)\s*:\s*(.+?)\s*$/i, "blocked"],
+    [/^\s*(?:MENUNGGU REVIEW|REVIEW)\s*:\s*(.+?)\s*$/i, "review"],
+    [/^\s*(?:MENUNGGU PERSETUJUAN|PERLU PERSETUJUAN|MENUNGGU KEPUTUSAN|PERLU KEPUTUSAN|APPROVAL)\s*:\s*(.+?)\s*$/i, "approval"],
+    [/^\s*(?:KRITIS|CRITICAL)\s*:\s*(.+?)\s*$/i, "critical"],
+  ];
+  const out: GroupDecisionSignal[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    for (const [re, kind] of patterns) {
+      const m = re.exec(line);
+      if (!m) continue;
+      const detail = m[1].slice(0, 1000);
+      const key = `${kind}\n${fold(detail).replace(/\s+/g, " ").trim()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ kind, detail, critical: kind === "critical" || priority === "tinggi" });
+      }
+      break;
+    }
+  }
+  return out;
 }
 
 export const GROUP_WORK_BUDGET = 25;

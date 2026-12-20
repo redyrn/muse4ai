@@ -34,6 +34,7 @@ const EMPLOYEES = [
 function fakeStaff() {
   const tasks = new Map<string, Task>();
   const answers = new Map<string, string>();
+  const turns = new Map<string, { no: number; message: string; answer: string | null }[]>();
   let seq = 0;
   const staff: GroupStaff = {
     employees: { list: () => EMPLOYEES },
@@ -49,6 +50,7 @@ function fakeStaff() {
           createdAt: seq, updatedAt: seq, startedAt: null, endedAt: null, rev: seq,
         };
         tasks.set(task.code, task);
+        turns.set(task.code, [{ no: 1, message: task.prompt, answer: null }]);
         return { task, replayed: false };
       },
       get(code) {
@@ -58,12 +60,24 @@ function fakeStaff() {
       },
       detail(code) {
         const task = this.get(code);
-        const text = answers.get(task.code);
+        const list = turns.get(task.code) ?? [{ no: 1, message: task.prompt, answer: null }];
+        // Legacy tests set answers.set(code, text) for the first turn.
+        if (list.length === 1 && answers.has(task.code)) list[0].answer = answers.get(task.code)!;
         return {
           task,
-          turns: [{ no: 1, message: task.prompt, state: "done", jobId: null, accountId: task.accountId, carried: false, error: null, createdAt: 1, startedAt: 1, endedAt: 2, answer: text ? { text, truncated: false } : null, files: [], jobState: "completed" }],
+          turns: list.map((t) => ({ no: t.no, message: t.message, state: t.answer ? "done" : "queued", jobId: null, accountId: task.accountId, carried: false, error: null, createdAt: t.no, startedAt: t.no, endedAt: t.answer ? t.no + 1 : null, answer: t.answer ? { text: t.answer, truncated: false } : null, files: [], jobState: t.answer ? "completed" : null })),
           events: [],
         } as never;
+      },
+      reply(code, message) {
+        const t = this.get(code);
+        if (t.state !== "done") throw new Error("Hanya bisa membalas tugas yang sudah selesai");
+        const list = turns.get(t.code)!;
+        if (list.length === 1 && answers.has(t.code)) list[0].answer = answers.get(t.code)!;
+        list.push({ no: list.length + 1, message: String(message), answer: null });
+        t.state = "queued";
+        t.turnCount = list.length;
+        return t;
       },
       cancel(code) {
         const t = this.get(code);
@@ -72,7 +86,14 @@ function fakeStaff() {
       },
     },
   };
-  return { staff, tasks, answers };
+  const answerLatest = (code: string, text: string) => {
+    const t = tasks.get(code)!;
+    const list = turns.get(code)!;
+    list[list.length - 1].answer = text;
+    t.state = "done";
+    t.error = null;
+  };
+  return { staff, tasks, answers, turns, answerLatest };
 }
 
 function openGroupStore() {
@@ -354,7 +375,7 @@ describe("GroupService Fase 1", () => {
     h.db.close();
   });
 
-  it("migrates a v10 store to v12 additively with a backup", () => {
+  it("migrates a v10 store to v13 additively with a backup", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-groups-mig-"));
     dirs.push(dir);
     const file = path.join(dir, "data.sqlite");
@@ -363,11 +384,11 @@ describe("GroupService Fase 1", () => {
     v10.db.prepare("INSERT INTO settings(key,value) VALUES('language','\"en\"')").run();
     v10.db.close();
     const v11 = openDatabase(sqlite, file, backups);
-    expect(SCHEMA_VERSION).toBe(12);
+    expect(SCHEMA_VERSION).toBe(13);
     expect(v11.migratedFrom).toBe(10);
     expect(v11.backupPath).toBeTruthy();
-    expect(readSchemaVersion(v11.db)).toBe(12);
-    for (const t of ["chat_groups", "chat_group_members", "chat_group_messages", "chat_group_tasks", "chat_group_work_items", "chat_group_artifacts"]) {
+    expect(readSchemaVersion(v11.db)).toBe(13);
+    for (const t of ["chat_groups", "chat_group_members", "chat_group_messages", "chat_group_tasks", "chat_group_work_items", "chat_group_artifacts", "chat_group_decisions", "chat_group_steers"]) {
       expect(v11.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t), t).toBeTruthy();
     }
     expect((v11.db.prepare("SELECT value FROM settings WHERE key='language'").get() as { value: string }).value).toBe('"en"');

@@ -22,8 +22,8 @@ import { cx } from "../lib/ui";
 // group.setWorkItemOwner), tab Keputusan + badge open (IPC tunggal group.resolveDecision),
 // steer IPC tunggal group.steerTask + clientRequestId idempoten (claim/working antre FIFO,
 // blocked/review follow-up langsung, done/failed/cancelled/grup beku ditolak, tanpa tugas
-// duplikat). Tabel/migrasi/IPC backend milik Pepper; tipe kanonis di bawah lokal-opsional agar
-// UI tetap jalan sebelum field backend mendarat di shared, lalu tinggal dihapus saat integrasi.
+// duplikat). Backend terintegrasi: tabel chat_group_decisions/chat_group_steers, migrasi v13,
+// tipe kanonis di shared/groups (GroupDecision/GroupSteer).
 
 const TONE: Record<GroupTaskStatus, StatusTone> = {
   claim: "attention",
@@ -61,39 +61,8 @@ interface SteerTarget {
   status: GroupTaskStatus;
 }
 
-/** Field kanonis Fase 1 dari backend Pepper (opsional sampai mendarat di shared). */
-type CanonicalWorkItem = GroupWorkItem & {
-  ownerEmployeeId?: string | null;
-  ownerName?: string | null;
-  openDecisionCount?: number;
-};
-interface CanonicalDecision {
-  id: string;
-  workItemId?: string | null;
-  groupTaskId?: string | null;
-  kind?: string;
-  title?: string;
-  detail?: string;
-  status?: string;
-  critical?: boolean;
-  priority?: string;
-  createdAt?: number;
-  resolvedAt?: number | null;
-  evidence?: string | null;
-}
-interface CanonicalSteer {
-  id: string;
-  groupTaskId: string;
-  workItemId?: string | null;
-  text?: string;
-  status?: string;
-  createdAt: number;
-}
-type CanonicalDetail = GroupDetail & {
-  workItems: CanonicalWorkItem[];
-  decisions?: CanonicalDecision[];
-  steers?: CanonicalSteer[];
-};
+type CanonicalWorkItem = GroupWorkItem;
+type CanonicalDetail = GroupDetail;
 
 /** Satu item inbox keputusan, diturunkan dari tugas terhambat/review + kendala aktif. */
 interface DecisionItem {
@@ -502,7 +471,7 @@ export function Groups() {
   const nonMembers = employees.filter((e) => !memberIds.has(e.id));
 
   // ---------------------------------------------------------------- Fase 1: work item + keputusan + steer
-  const canonical = detail as CanonicalDetail | null;
+  const canonical: CanonicalDetail | null = detail;
   const workItems: CanonicalWorkItem[] = canonical?.workItems ?? [];
   // Work item terpilih: pilihan pengguna bila masih ada di grup ini, selain itu pekerjaan
   // aktif pertama. Turunan murni dari detail, jadi ganti grup tidak membawa pilihan basi.
@@ -517,8 +486,7 @@ export function Groups() {
       .sort((a, b) => Number(STEERABLE.includes(b.status)) - Number(STEERABLE.includes(a.status)) || b.updatedAt - a.updatedAt);
   const ownersForWork = (workItemId: string) => [...new Set(tasksForWork(workItemId).map((t) => t.employeeName))];
   const ownerLabel = (w: CanonicalWorkItem) => w.ownerName ?? (ownersForWork(w.id).join(", ") || "belum ada");
-  const openDecisionsForWork = (w: CanonicalWorkItem) =>
-    w.openDecisionCount ?? decisions.filter((d) => d.workItem?.id === w.id).length;
+  const openDecisionsForWork = (w: CanonicalWorkItem) => w.openDecisionCount;
   const workById = (id: string | null) => workItems.find((w) => w.id === id) ?? null;
   const filteredWorkItems = workItems.filter((w) =>
     workFilter === "semua" ? true
@@ -539,9 +507,7 @@ export function Groups() {
     if (!detail) return [];
     const blockerByTask = new Map((detail.blockers ?? []).filter((b) => !b.resolvedAt).map((b) => [b.groupTaskId, b]));
     const taskById = new Map(detail.tasks.map((t) => [t.id, t]));
-    const canonicalOpen = (canonical?.decisions ?? []).filter(
-      (d) => !d.resolvedAt && (d.status === undefined || d.status === "open" || d.status === "pending"),
-    );
+    const canonicalOpen = (canonical?.decisions ?? []).filter((d) => d.status === "open");
     if (canonicalOpen.length > 0 || (canonical?.decisions?.length ?? 0) > 0) {
       const out: DecisionItem[] = [];
       for (const d of canonicalOpen) {
@@ -550,11 +516,11 @@ export function Groups() {
         out.push({
           key: d.id,
           decisionId: d.id,
-          kind: d.kind === "review" ? "review" : "terhambat",
+          kind: d.kind === "review" || d.kind === "approval" ? "review" : "terhambat",
           task,
           blocker: blockerByTask.get(task.id) ?? null,
           workItem: workById(d.workItemId ?? task.workItemId),
-          critical: d.critical ?? (d.priority ? d.priority === "tinggi" : task.priority === "tinggi"),
+          critical: d.critical,
           title: d.title ?? null,
           detail: d.detail ?? null,
         });
@@ -592,8 +558,8 @@ export function Groups() {
     Math.max(lastSteer[groupTaskId] ?? 0, lastSteerRecord(groupTaskId)?.createdAt ?? 0) || null;
   const steerStatusLabel = (groupTaskId: string) => {
     const st = lastSteerRecord(groupTaskId)?.status;
-    if (st === "queued" || st === "pending") return "terantre FIFO, terkirim tepat sekali ke tugas yang sama";
-    if (st === "sent" || st === "delivered") return "terkirim ke tugas asal";
+    if (st === "queued") return "terantre FIFO, terkirim tepat sekali ke tugas yang sama";
+    if (st === "sent") return "terkirim ke tugas asal";
     if (st === "failed") return "gagal terkirim, kirim ulang dengan koreksi baru";
     return "tercatat untuk tugas asal, menunggu giliran berikutnya";
   };

@@ -6,6 +6,7 @@ import {
   GROUP_WORK_BUDGET,
   isGroupLoopPhrase,
   MAX_GROUP_HANDOFF_DEPTH,
+  parseGroupDecisionSignals,
   parseGroupHandoffs,
   parseGroupMentions,
   parseGroupPriority,
@@ -18,6 +19,8 @@ import {
   type GroupTask,
   type GroupArtifact,
   type GroupBlocker,
+  type GroupDecision,
+  type GroupSteer,
   type GroupTaskStatus,
   type GroupWorkItem,
 } from "../shared/groups";
@@ -43,6 +46,7 @@ export interface GroupStaff {
     assignOnce(input: { employee: unknown; prompt: unknown; title?: unknown; by?: null; idempotencyKey?: string | null }): { task: Task; replayed: boolean };
     get(code: unknown): Task;
     detail(code: unknown): TaskDetail;
+    reply(code: unknown, message: unknown): Task;
     cancel(code: unknown): Task;
   };
 }
@@ -106,6 +110,28 @@ export class GroupService {
         id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
         name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'report', content TEXT NOT NULL,
         created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+      // Multica Fase 1 (v13, also ensured here for stores opened before migration ran):
+      // work-item owner, decision inbox, steer queue, per-turn result tracking.
+      const wcols = new Set((this.db.prepare("PRAGMA table_info(chat_group_work_items)").all() as Row[]).map((r) => String(r.name)));
+      if (wcols.size && !wcols.has("owner_employee_id")) this.db.exec("ALTER TABLE chat_group_work_items ADD COLUMN owner_employee_id TEXT");
+      if (!cols.has("last_result_turn")) this.db.exec("ALTER TABLE chat_group_tasks ADD COLUMN last_result_turn INTEGER");
+      this.db.exec("DROP INDEX IF EXISTS chat_group_messages_task_result");
+      this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_messages_task ON chat_group_messages(group_task_id, kind)");
+      this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_decisions(
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
+        kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', critical INTEGER NOT NULL DEFAULT 0,
+        priority TEXT NOT NULL DEFAULT 'normal', dedup_key TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL, resolved_at INTEGER, evidence TEXT)`);
+      this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_decisions_group ON chat_group_decisions(group_id, status, created_at)");
+      this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_decisions_work ON chat_group_decisions(work_item_id, status)");
+      this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_steers(
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT NOT NULL,
+        text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+        client_request_id TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL, delivered_at INTEGER, error TEXT)`);
+      this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_steers_task ON chat_group_steers(group_task_id, status, created_at)");
+      this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_steers_group ON chat_group_steers(group_id, created_at)");
     } catch {
       /* table appears after migration; a fresh service is constructed on the migrated store */
     }
@@ -186,10 +212,11 @@ export class GroupService {
 
   detail(groupId: string): GroupDetail {
     this.syncGroup(groupId);
+    this.backfillDecisions(groupId);
     const group = this.mustGroup(groupId);
     const members = this.members(groupId);
     const tasks = this.tasks(groupId);
-    return { group, members, messages: this.messages(groupId), tasks, workItems: this.workItems(groupId), artifacts: this.artifacts(groupId), blockers: this.blockers(groupId), summary: summarizeGroup(members, tasks), swarm: this.swarmState(groupId) };
+    return { group, members, messages: this.messages(groupId), tasks, workItems: this.workItems(groupId), decisions: this.decisions(groupId), steers: this.steers(groupId), artifacts: this.artifacts(groupId), blockers: this.blockers(groupId), summary: summarizeGroup(members, tasks), swarm: this.swarmState(groupId) };
   }
 
   send(groupId: string, text: unknown, clientRequestId?: unknown): GroupDetail {
@@ -473,6 +500,8 @@ export class GroupService {
         this.db.prepare("UPDATE chat_group_swarm_runs SET status='frozen', frozen_at=?, updated_at=? WHERE group_id=? AND status='running'").run(now, now, groupId);
         this.db.prepare("UPDATE chat_group_swarm_subagents SET status='dibekukan', updated_at=? WHERE group_id=? AND status IN ('direncanakan','menunggu_runtime','berjalan','terhambat','menunggu_pemeriksaan')").run(now, groupId);
       } catch { /* swarm tables appear with ensureHandoffColumns */ }
+      this.db.prepare("UPDATE chat_group_steers SET status='failed', error='Grup dibekukan sebelum koreksi terkirim' WHERE group_id=? AND status IN ('queued','sending')")
+        .run(groupId);
       this.insertMessage(groupId, "system", null, "Sistem",
         `Grup dibekukan oleh Redy — ${active.length} tugas aktif dihentikan. Tidak ada tugas/handoff baru selama beku.`, null, null, now);
       this.touch(groupId, now);
@@ -507,12 +536,21 @@ export class GroupService {
       throw new CommandError("Artefak ditolak: terdeteksi pola secret di awal isi", "validation");
     }
     const kind = typeof input.kind === "string" && input.kind ? input.kind.slice(0, 40) : "report";
+    // Artefak hanya boleh menargetkan pekerjaan/tugas di grup yang sama.
+    const workItemId = typeof input.workItemId === "string" && input.workItemId ? input.workItemId : null;
+    const groupTaskId = typeof input.groupTaskId === "string" && input.groupTaskId ? input.groupTaskId : null;
+    if (workItemId && !this.db.prepare("SELECT id FROM chat_group_work_items WHERE id=? AND group_id=?").get(workItemId, groupId)) {
+      throw new CommandError("Pekerjaan artefak bukan milik grup ini", "validation");
+    }
+    if (groupTaskId && !this.db.prepare("SELECT id FROM chat_group_tasks WHERE id=? AND group_id=?").get(groupTaskId, groupId)) {
+      throw new CommandError("Tugas artefak bukan milik grup ini", "validation");
+    }
     const now = this.now();
     this.repo.tx(() => {
       this.db.prepare(`INSERT INTO chat_group_artifacts(id,group_id,work_item_id,group_task_id,name,kind,content,created_by,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(`gart_${randomUUID()}`, groupId, S(input.workItemId as string), S(input.groupTaskId as string),
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(`gart_${randomUUID()}`, groupId, workItemId, groupTaskId,
         name, kind, content, typeof input.createdBy === "string" ? input.createdBy.slice(0, 100) : "Redy", now);
-      this.insertMessage(groupId, "system", null, "Sistem", `Artefak terhubung — [${kind}] ${name}`, S(input.groupTaskId as string), null, now);
+      this.insertMessage(groupId, "system", null, "Sistem", `Artefak terhubung — [${kind}] ${name}`, groupTaskId, null, now);
       this.touch(groupId, now);
     });
     this.changed(groupId);
@@ -529,6 +567,8 @@ export class GroupService {
     this.repo.tx(() => {
       this.db.prepare("UPDATE chat_group_tasks SET blocker_resolved_at=?, blocker_evidence=?, status=CASE WHEN status='blocked' THEN 'review' ELSE status END, updated_at=?, rev=? WHERE id=?")
         .run(now, text.slice(0, 2000), now, this.repo.nextRev(), groupTaskId);
+      this.db.prepare("UPDATE chat_group_decisions SET status='resolved', resolved_at=?, evidence=? WHERE group_task_id=? AND status='open' AND kind IN ('blocked','critical')")
+        .run(now, text.slice(0, 2000), groupTaskId);
       this.insertMessage(String(row.group_id), "system", null, "Sistem", `Kendala teratasi dengan bukti — ${text.slice(0, 300)}`, groupTaskId, null, now);
       this.touch(String(row.group_id), now);
     });
@@ -544,6 +584,10 @@ export class GroupService {
     const kinds = new Set((this.db.prepare("SELECT DISTINCT kind FROM chat_group_artifacts WHERE work_item_id=?").all(workItemId) as Row[]).map((r) => String(r.kind)));
     const missing = criteria.filter((c) => !kinds.has(c));
     if (missing.length) throw new CommandError(`Pekerjaan belum bisa Selesai — bukti wajib belum terhubung: ${missing.join(", ")}`, "validation");
+    const openDecisions = Number((this.db.prepare(
+      "SELECT COUNT(*) c FROM chat_group_decisions WHERE work_item_id=? AND status='open'",
+    ).get(workItemId) as Row).c);
+    if (openDecisions) throw new CommandError(`Pekerjaan belum bisa Selesai — masih ada ${openDecisions} keputusan open di inbox keputusan`, "validation");
     const now = this.now();
     this.repo.tx(() => {
       this.db.prepare("UPDATE chat_group_work_items SET status='done', updated_at=?, rev=? WHERE id=?").run(now, this.repo.nextRev(), workItemId);
@@ -552,6 +596,266 @@ export class GroupService {
     });
     this.changed(String(row.group_id));
     return this.detail(String(row.group_id));
+  }
+
+  /** Multica Fase 1: pemilik pekerjaan, hanya anggota grup yang sama (atau kosong). */
+  setWorkItemOwner(workItemId: string, ownerEmployeeId: unknown): GroupDetail {
+    const row = this.db.prepare("SELECT * FROM chat_group_work_items WHERE id=?").get(workItemId) as Row | undefined;
+    if (!row) throw new CommandError("Pekerjaan tidak ditemukan", "not_found");
+    const groupId = String(row.group_id);
+    const ownerId = typeof ownerEmployeeId === "string" && ownerEmployeeId ? ownerEmployeeId : null;
+    let ownerName: string | null = null;
+    if (ownerId) {
+      const member = this.members(groupId).find((m) => m.employeeId === ownerId);
+      if (!member) throw new CommandError("Pemilik pekerjaan harus anggota grup ini", "validation");
+      ownerName = member.employeeName;
+    }
+    const now = this.now();
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_group_work_items SET owner_employee_id=?, updated_at=?, rev=? WHERE id=?")
+        .run(ownerId, now, this.repo.nextRev(), workItemId);
+      this.insertMessage(groupId, "system", null, "Sistem",
+        ownerId ? `Pemilik pekerjaan — ${String(row.title)}: ${ownerName}` : `Pemilik pekerjaan dikosongkan — ${String(row.title)}`,
+        null, null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  /**
+   * Multica Fase 1: selesaikan satu keputusan inbox dengan bukti/resolusi.
+   * Tidak menyelesaikan pekerjaan dan tidak meng-steer tugas secara otomatis.
+   */
+  resolveDecision(decisionId: string, evidence: unknown): GroupDetail {
+    const row = this.db.prepare("SELECT * FROM chat_group_decisions WHERE id=?").get(decisionId) as Row | undefined;
+    if (!row) throw new CommandError("Keputusan tidak ditemukan", "not_found");
+    const groupId = String(row.group_id);
+    if (String(row.status) === "resolved") return this.detail(groupId);
+    const text = typeof evidence === "string" ? evidence.trim() : "";
+    if (!text || text.length > 2000) throw new CommandError("Resolusi keputusan wajib diisi (maksimal 2.000 karakter)", "validation");
+    const now = this.now();
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_group_decisions SET status='resolved', resolved_at=?, evidence=? WHERE id=? AND status='open'")
+        .run(now, text, decisionId);
+      const groupTaskId = S(row.group_task_id);
+      if (groupTaskId && (String(row.kind) === "blocked" || String(row.kind) === "critical")) {
+        this.db.prepare(`UPDATE chat_group_tasks SET blocker_resolved_at=COALESCE(blocker_resolved_at, ?),
+          blocker_evidence=COALESCE(blocker_evidence, ?),
+          status=CASE WHEN status='blocked' THEN 'review' ELSE status END, updated_at=?, rev=? WHERE id=?`)
+          .run(now, text, now, this.repo.nextRev(), groupTaskId);
+      }
+      this.insertMessage(groupId, "system", null, "Sistem",
+        `Keputusan teratasi — ${String(row.title)}: ${text.slice(0, 300)}`, groupTaskId, null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  /**
+   * Multica Fase 1 steer: koreksi terikat tugas asal, tanpa tugas duplikat.
+   * claim/working mengantre FIFO persisten dan terkirim tepat sekali sebagai
+   * follow-up employee task yang sama setelah giliran berjalan selesai;
+   * blocked/review terkirim langsung; done/failed/cancelled/grup beku ditolak.
+   * clientRequestId stabil membuat retry idempoten.
+   */
+  steerTask(input: { groupTaskId?: unknown; workItemId?: unknown; text?: unknown; clientRequestId?: unknown }): GroupDetail {
+    const groupTaskId = typeof input.groupTaskId === "string" ? input.groupTaskId : "";
+    const text = typeof input.text === "string" ? input.text.trim() : "";
+    const clientRequestId = typeof input.clientRequestId === "string" ? input.clientRequestId.slice(0, 100) : "";
+    if (!groupTaskId) throw new CommandError("Tugas grup wajib dipilih untuk koreksi", "validation");
+    if (!text || text.length > 30_000) throw new CommandError("Isi koreksi wajib diisi (maksimal 30.000 karakter)", "validation");
+    if (clientRequestId.length < 8) throw new CommandError("clientRequestId koreksi wajib stabil untuk retry idempoten", "validation");
+
+    const prior = this.db.prepare("SELECT * FROM chat_group_steers WHERE client_request_id=?").get(clientRequestId) as Row | undefined;
+    if (prior) {
+      if (String(prior.group_task_id) !== groupTaskId || String(prior.text) !== text) {
+        throw new CommandError("clientRequestId ini sudah dipakai untuk koreksi lain", "idempotency_conflict");
+      }
+      if (String(prior.status) !== "failed") return this.detail(String(prior.group_id));
+      // Retry koreksi yang gagal terkirim: baris yang sama dicoba lagi di bawah.
+    }
+
+    this.syncGroupTask(groupTaskId);
+    const row = this.db.prepare("SELECT * FROM chat_group_tasks WHERE id=?").get(groupTaskId) as Row | undefined;
+    if (!row) throw new CommandError("Tugas grup tidak ditemukan", "not_found");
+    const groupId = String(row.group_id);
+    const group = this.mustGroup(groupId);
+    if (group.frozenAt) throw new CommandError("Grup dibekukan — koreksi tugas ditolak sampai grup dilanjutkan", "validation");
+    const status = String(row.status);
+    if (status === "done" || status === "failed" || status === "cancelled") {
+      throw new CommandError("Koreksi ditolak: tugas sudah selesai/gagal/dibatalkan", "validation");
+    }
+    const workItemId = S(row.work_item_id);
+    if (typeof input.workItemId === "string" && input.workItemId && input.workItemId !== workItemId) {
+      throw new CommandError("Koreksi harus menargetkan pekerjaan tugas asal", "validation");
+    }
+    if (!S(row.employee_task_code)) throw new CommandError("Tugas employee asal tidak ditemukan untuk koreksi", "not_found");
+
+    const now = this.now();
+    const steerId = prior ? String(prior.id) : `gsteer_${randomUUID()}`;
+    this.repo.tx(() => {
+      if (prior) {
+        this.db.prepare("UPDATE chat_group_steers SET status='queued', error=NULL WHERE id=?").run(steerId);
+      } else {
+        this.db.prepare(`INSERT INTO chat_group_steers(id,group_id,work_item_id,group_task_id,text,status,client_request_id,created_at,delivered_at,error)
+          VALUES(?,?,?,?,?,'queued',?,?,NULL,NULL)`).run(steerId, groupId, workItemId, groupTaskId, text, clientRequestId, now);
+      }
+      if (status === "claim" || status === "working") {
+        const queued = Number((this.db.prepare(
+          "SELECT COUNT(*) c FROM chat_group_steers WHERE group_task_id=? AND status IN ('queued','sending')",
+        ).get(groupTaskId) as Row).c);
+        this.insertMessage(groupId, "system", String(row.employee_id), String(row.employee_name),
+          `Koreksi tugas terantre FIFO (${queued}) untuk ${String(row.employee_name)} ${S(row.employee_task_code) ?? ""} — terkirim tepat sekali ke tugas yang sama setelah giliran berjalan selesai: ${text.slice(0, 300)}`,
+          groupTaskId, `steer-queued:${steerId}`, now);
+      }
+      this.touch(groupId, now);
+    });
+
+    if (status === "blocked" || status === "review") {
+      const steer = this.db.prepare("SELECT * FROM chat_group_steers WHERE id=?").get(steerId) as Row;
+      this.deliverSteer(steer, true);
+    }
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  private decisions(groupId: string): GroupDecision[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM chat_group_decisions WHERE group_id=? ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 200",
+    ).all(groupId) as Row[];
+    return rows.map((r) => ({
+      id: String(r.id), groupId, workItemId: S(r.work_item_id), groupTaskId: S(r.group_task_id),
+      kind: String(r.kind) as GroupDecision["kind"], title: String(r.title), detail: String(r.detail),
+      status: String(r.status) === "resolved" ? "resolved" : "open",
+      critical: Number(r.critical ?? 0) === 1,
+      priority: (S(r.priority) as GroupDecision["priority"]) ?? "normal",
+      createdAt: Number(r.created_at), resolvedAt: N(r.resolved_at), evidence: S(r.evidence),
+    }));
+  }
+
+  private steers(groupId: string): GroupSteer[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM chat_group_steers WHERE group_id=? ORDER BY created_at DESC, rowid DESC LIMIT 200",
+    ).all(groupId) as Row[];
+    return rows.map((r) => ({
+      id: String(r.id), groupId, workItemId: S(r.work_item_id), groupTaskId: String(r.group_task_id),
+      text: String(r.text),
+      status: (String(r.status) === "sent" ? "sent" : String(r.status) === "failed" ? "failed" : "queued") as GroupSteer["status"],
+      clientRequestId: String(r.client_request_id),
+      createdAt: Number(r.created_at), deliveredAt: N(r.delivered_at), error: S(r.error),
+    }));
+  }
+
+  /** Persist decision signals from one employee reply; dedup_key makes resync/restart idempotent. */
+  private recordDecisions(row: Row, resultText: string, now: number): void {
+    const priority = (S(row.priority) as GroupDecision["priority"]) ?? "normal";
+    const titles: Record<GroupDecision["kind"], string> = {
+      blocked: "Keputusan terhambat",
+      review: "Menunggu review",
+      approval: "Menunggu persetujuan",
+      critical: "Keputusan kritis",
+    };
+    for (const signal of parseGroupDecisionSignals(resultText, priority)) {
+      const normalized = signal.detail.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
+      const dedupKey = createHash("sha256").update(`${String(row.id)}\n${signal.kind}\n${normalized}`).digest("hex");
+      this.db.prepare(`INSERT OR IGNORE INTO chat_group_decisions
+        (id,group_id,work_item_id,group_task_id,kind,title,detail,status,critical,priority,dedup_key,created_at,resolved_at,evidence)
+        VALUES(?,?,?,?,?,?,?,'open',?,?,?,?,NULL,NULL)`)
+        .run(`gdec_${randomUUID()}`, String(row.group_id), S(row.work_item_id), String(row.id), signal.kind,
+          `${titles[signal.kind]} — ${String(row.employee_name)}`, signal.detail,
+          signal.critical ? 1 : 0, priority, dedupKey, now);
+    }
+  }
+
+  private backfilledDecisionGroups = new Set<string>();
+  /** One scan per service instance so pre-v13 replies enter the inbox; dedup keeps it idempotent. */
+  private backfillDecisions(groupId: string): void {
+    if (this.backfilledDecisionGroups.has(groupId)) return;
+    this.backfilledDecisionGroups.add(groupId);
+    try {
+      const rows = this.db.prepare(
+        "SELECT * FROM chat_group_tasks WHERE group_id=? AND result_text IS NOT NULL ORDER BY created_at DESC LIMIT 200",
+      ).all(groupId) as Row[];
+      const now = this.now();
+      this.repo.tx(() => {
+        for (const row of rows) this.recordDecisions(row, String(row.result_text), Number(row.updated_at ?? now));
+      });
+    } catch { /* decisions table appears with migration/ensure */ }
+  }
+
+  private steerPrompt(steer: Row, taskRow: Row): string {
+    return [
+      `[Koreksi tugas Grup Chat — steer ${String(steer.id)}]`,
+      `Redy mengoreksi tugas asalmu ${S(taskRow.employee_task_code) ?? ""} (${String(taskRow.title)}). Ini follow-up pada tugas dan percakapan yang sama, bukan tugas baru.`,
+      "",
+      String(steer.text),
+      "",
+      "Lanjutkan dari konteks percakapan ini dengan koreksi di atas. Tetap bekerja sesuai role, sebutkan CLAIM singkat bila relevan, dan selesaikan dengan DONE + bukti ringkas, atau BLOCKED:/MENUNGGU REVIEW: bila terhambat. Handoff hanya lewat baris `@handle: tugas` ke anggota grup lain bila memang perlu.",
+    ].join("\n");
+  }
+
+  /**
+   * Deliver one steer as a follow-up turn of the same employee task, exactly once:
+   * the steer id rides in the turn text, so a crash after the reply persisted is
+   * detected on retry instead of sending the correction a second time.
+   */
+  private deliverSteer(steer: Row, throwOnError = false): boolean {
+    const steerId = String(steer.id);
+    const groupTaskId = String(steer.group_task_id);
+    const taskRow = this.db.prepare("SELECT * FROM chat_group_tasks WHERE id=?").get(groupTaskId) as Row | undefined;
+    if (!taskRow || !S(taskRow.employee_task_code)) return false;
+    const code = String(taskRow.employee_task_code);
+    const groupId = String(taskRow.group_id);
+    const now = this.now();
+    try {
+      let alreadySent = false;
+      try {
+        const detail = this.staff.tasks.detail(code);
+        alreadySent = detail.turns.some((t) => t.message.includes(`steer ${steerId}`));
+      } catch { /* detail unavailable: fall through to reply, which validates state */ }
+      if (!alreadySent) this.staff.tasks.reply(code, this.steerPrompt(steer, taskRow));
+    } catch (e) {
+      const error = e instanceof Error ? e.message : "Koreksi gagal terkirim";
+      this.repo.tx(() => {
+        this.db.prepare("UPDATE chat_group_steers SET status='failed', error=? WHERE id=?").run(error.slice(0, 500), steerId);
+        this.insertMessage(groupId, "system", String(taskRow.employee_id), String(taskRow.employee_name),
+          `Koreksi tugas gagal terkirim untuk ${String(taskRow.employee_name)} ${code}: ${error.slice(0, 300)}`,
+          groupTaskId, `steer-failed:${steerId}:${now}`, now);
+        this.touch(groupId, now);
+      });
+      if (throwOnError) throw e instanceof CommandError ? e : new CommandError(error, "validation");
+      return false;
+    }
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_group_steers SET status='sent', delivered_at=?, error=NULL WHERE id=?").run(now, steerId);
+      this.db.prepare("UPDATE chat_group_tasks SET status='claim', error=NULL, follow_up_owner=?, updated_at=?, rev=? WHERE id=?")
+        .run(String(taskRow.employee_name), now, this.repo.nextRev(), groupTaskId);
+      this.insertMessage(groupId, "system", String(taskRow.employee_id), String(taskRow.employee_name),
+        `Koreksi tugas terkirim ke tugas asal ${String(taskRow.employee_name)} ${code} — follow-up percakapan yang sama, tanpa tugas duplikat: ${String(steer.text).slice(0, 300)}`,
+        groupTaskId, `steer-sent:${steerId}`, now);
+      this.touch(groupId, now);
+    });
+    return true;
+  }
+
+  /** After a turn ends, deliver the oldest queued steer for that task (FIFO, one per turn). */
+  private deliverNextQueuedSteer(groupTaskId: string): boolean {
+    const steer = this.db.prepare(
+      "SELECT * FROM chat_group_steers WHERE group_task_id=? AND status='queued' ORDER BY created_at, rowid LIMIT 1",
+    ).get(groupTaskId) as Row | undefined;
+    if (!steer) return false;
+    const taskRow = this.db.prepare("SELECT * FROM chat_group_tasks WHERE id=?").get(groupTaskId) as Row | undefined;
+    if (!taskRow) return false;
+    if (this.mustGroup(String(taskRow.group_id)).frozenAt) return false;
+    return this.deliverSteer(steer);
+  }
+
+  private failQueuedSteers(groupTaskId: string, reason: string, now: number): void {
+    this.db.prepare("UPDATE chat_group_steers SET status='failed', error=? WHERE group_task_id=? AND status IN ('queued','sending')")
+      .run(reason, groupTaskId);
+    void now;
   }
 
   private workItems(groupId: string): GroupWorkItem[] {
@@ -564,6 +868,13 @@ export class GroupService {
       const blocked = Number((this.db.prepare(
         "SELECT COUNT(*) c FROM chat_group_tasks WHERE work_item_id=? AND status='blocked' AND blocker_resolved_at IS NULL",
       ).get(String(r.id)) as Row).c);
+      const ownerEmployeeId = S(r.owner_employee_id);
+      const ownerName = ownerEmployeeId
+        ? S((this.db.prepare("SELECT name FROM employees WHERE id=?").get(ownerEmployeeId) as Row | undefined)?.name)
+        : null;
+      const openDecisionCount = Number((this.db.prepare(
+        "SELECT COUNT(*) c FROM chat_group_decisions WHERE work_item_id=? AND status='open'",
+      ).get(String(r.id)) as Row).c);
       const stored = String(r.status);
       return {
         id: String(r.id), groupId, title: String(r.title), goal: String(r.goal ?? ""),
@@ -571,6 +882,7 @@ export class GroupService {
         status: (stored === "done" || stored === "frozen" || stored === "failed" ? stored : blocked ? "blocked" : "running") as GroupWorkItem["status"],
         criteria: JSON.parse(String(r.criteria_json || "[]")) as string[],
         evidenceKinds: kinds,
+        ownerEmployeeId, ownerName, openDecisionCount,
         taskCount: Number(counts.total ?? 0), doneTasks: Number(counts.done ?? 0),
         createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
       };
@@ -605,9 +917,17 @@ export class GroupService {
     const blockers = this.db.prepare(
       "SELECT blocker, follow_up_owner FROM chat_group_tasks WHERE work_item_id=? AND blocker IS NOT NULL AND blocker_resolved_at IS NULL",
     ).all(workItemId) as Row[];
+    const ownerName = S(w.owner_employee_id)
+      ? S((this.db.prepare("SELECT name FROM employees WHERE id=?").get(String(w.owner_employee_id)) as Row | undefined)?.name)
+      : null;
+    const openDecisions = this.db.prepare(
+      "SELECT kind, title, detail FROM chat_group_decisions WHERE work_item_id=? AND status='open' ORDER BY created_at",
+    ).all(workItemId) as Row[];
     return [
       `- Pekerjaan: ${String(w.title)}`,
       `- Tujuan: ${String(w.goal).slice(0, 500)}`,
+      `- Pemilik pekerjaan: ${ownerName ?? "belum ditetapkan"}`,
+      `- Keputusan open: ${openDecisions.length ? openDecisions.map((d) => `[${String(d.kind)}] ${String(d.detail)}`).join("; ") : "tidak ada"}`,
       `- Kriteria bukti selesai: ${(JSON.parse(String(w.criteria_json || "[]")) as string[]).join(", ") || "-"}`,
       `- Bukti sudah terhubung: ${arts.length ? arts.map((a) => `[${String(a.kind)}] ${String(a.name)}`).join("; ") : "belum ada"}`,
       `- Kendala aktif: ${blockers.length ? blockers.map((b) => `${String(b.blocker)} (tindak lanjut: ${S(b.follow_up_owner) ?? "-"})`).join("; ") : "tidak ada"}`,
@@ -619,13 +939,15 @@ export class GroupService {
   private storeReplyArtifacts(row: Row, resultText: string, now: number): void {
     const groupId = String(row.group_id);
     const workItemId = S(row.work_item_id);
-    const existing = this.db.prepare("SELECT id FROM chat_group_artifacts WHERE group_task_id=? LIMIT 1").get(String(row.id)) as Row | undefined;
-    if (existing) return;
     const patch = /```(?:patch|diff)\n([\s\S]*?)```/.exec(resultText);
     const declared = /^\s*ARTEFAK:\s*([a-z]+)\s*:\s*(.+?)\s*$/im.exec(resultText);
     const kind = patch ? "patch" : declared ? declared[1].toLowerCase() : "report";
     const name = patch ? `Patch dari ${String(row.employee_name)}` : declared ? declared[2].slice(0, 200) : `Laporan ${String(row.employee_name)} ${S(row.employee_task_code) ?? ""}`.trim();
     const content = (patch ? patch[1] : resultText).slice(0, 200_000);
+    // A steered task reports again: dedup identical artifacts, keep each new turn's report.
+    const existing = this.db.prepare("SELECT id FROM chat_group_artifacts WHERE group_task_id=? AND kind=? AND content=? LIMIT 1")
+      .get(String(row.id), kind, content) as Row | undefined;
+    if (existing) return;
     this.db.prepare(`INSERT INTO chat_group_artifacts(id,group_id,work_item_id,group_task_id,name,kind,content,created_by,created_at)
       VALUES(?,?,?,?,?,?,?,?,?)`).run(`gart_${randomUUID()}`, groupId, workItemId, String(row.id), name, kind, content, String(row.employee_name), now);
   }
@@ -815,6 +1137,7 @@ export class GroupService {
     if (!row) throw new CommandError("Tugas grup tidak ditemukan", "not_found");
     const code = S(row.employee_task_code);
     if (code) this.staff.tasks.cancel(code);
+    this.repo.tx(() => this.failQueuedSteers(groupTaskId, "Tugas asal dibatalkan sebelum koreksi terkirim", this.now()));
     this.syncGroup(String(row.group_id));
     this.changed(String(row.group_id));
     return this.detail(String(row.group_id));
@@ -848,48 +1171,82 @@ export class GroupService {
     }
     let status = groupStatusFromTask(task.state);
     let resultText = S(row.result_text);
-    if (status === "done" && !resultText) {
+    const lastResultTurn = N(row.last_result_turn);
+    let resultTurn = lastResultTurn;
+    let newResult = false;
+    if (task.state === "done") {
       try {
         const detail = this.staff.tasks.detail(task.code);
         const answered = [...detail.turns].reverse().find((t) => t.answer?.text);
-        resultText = answered?.answer?.text ?? "Tugas selesai tanpa teks balasan.";
+        if (answered?.answer?.text) {
+          // A steered task answers again in the same conversation: the newest
+          // turn replaces the old result; the old reply is never reprocessed.
+          newResult = lastResultTurn === null
+            ? answered.answer.text !== resultText
+            : answered.no !== lastResultTurn;
+          resultText = answered.answer.text;
+          resultTurn = answered.no;
+        } else if (!resultText) {
+          resultText = "Tugas selesai tanpa teks balasan.";
+          resultTurn = detail.turns.at(-1)?.no ?? 1;
+          newResult = lastResultTurn === null;
+        }
       } catch {
-        resultText = "Tugas selesai. Buka detail tugas employee untuk melihat hasil.";
+        if (!resultText) {
+          resultText = "Tugas selesai. Buka detail tugas employee untuk melihat hasil.";
+          newResult = lastResultTurn === null;
+        }
       }
     }
-    const signal = resultText ? parseGroupWorkflowSignal(resultText) : { status: null, blocker: null };
+    const signal = task.state === "done" && resultText
+      ? parseGroupWorkflowSignal(resultText)
+      : { status: null, blocker: null };
     if (status === "done" && signal.status) status = signal.status;
-    const blocker = signal.blocker;
-    let followUpOwner = S(row.follow_up_owner) ?? String(row.employee_name);
+    const blocker = status === "claim" || status === "working" ? null : signal.blocker;
+    let followUpOwner = String(row.employee_name);
     if (signal.status && resultText) {
       const handoffs = parseGroupHandoffs(resultText, this.members(String(row.group_id)), String(row.employee_id));
       followUpOwner = handoffs.accepted[0]?.member.employeeName ?? String(row.employee_name);
+    } else if (status === "blocked" || status === "review") {
+      followUpOwner = S(row.follow_up_owner) ?? String(row.employee_name);
     }
+    const terminalReply = status === "done" || status === "blocked" || status === "review";
     const changed = status !== row.status || resultText !== S(row.result_text) || task.error !== S(row.error)
-      || blocker !== S(row.blocker) || followUpOwner !== S(row.follow_up_owner);
+      || blocker !== S(row.blocker) || followUpOwner !== S(row.follow_up_owner) || resultTurn !== lastResultTurn;
     if (!changed) {
-      if ((status === "done" || status === "blocked" || status === "review") && resultText) this.processHandoffs(row, resultText);
+      if (terminalReply && resultText) this.processHandoffs(row, resultText);
+      // Restart recovery: a queued steer whose turn already ended still delivers once.
+      if (task.state === "done") return this.deliverNextQueuedSteer(groupTaskId);
       return false;
     }
     const now = this.now();
     this.repo.tx(() => {
-      this.db.prepare("UPDATE chat_group_tasks SET status=?, result_text=?, error=?, blocker=?, follow_up_owner=?, updated_at=?, rev=? WHERE id=?")
-        .run(status, resultText, task.error, blocker, followUpOwner, now, this.repo.nextRev(), groupTaskId);
-      if (status === "done" || status === "blocked" || status === "review") {
+      this.db.prepare(`UPDATE chat_group_tasks SET status=?, result_text=?, error=?, blocker=?, follow_up_owner=?,
+        last_result_turn=?, blocker_resolved_at=CASE WHEN ? THEN NULL ELSE blocker_resolved_at END,
+        blocker_evidence=CASE WHEN ? THEN NULL ELSE blocker_evidence END,
+        updated_at=?, rev=? WHERE id=?`)
+        .run(status, resultText, task.error, blocker, followUpOwner, resultTurn,
+          newResult ? 1 : 0, newResult ? 1 : 0, now, this.repo.nextRev(), groupTaskId);
+      if (newResult && terminalReply) {
         this.insertMessage(String(row.group_id), "employee", String(row.employee_id), String(row.employee_name),
-          `${status === "done" ? "DONE" : status === "blocked" ? "TERHAMBAT" : "MENUNGGU REVIEW"} — ${task.code}\n\n${resultText ?? ""}`, groupTaskId, null, now);
-      } else if (status === "failed" || status === "cancelled") {
+          `${status === "done" ? "DONE" : status === "blocked" ? "TERHAMBAT" : "MENUNGGU REVIEW"} — ${task.code}\n\n${resultText ?? ""}`,
+          groupTaskId, `group-result:${groupTaskId}:${resultTurn ?? createHash("sha256").update(resultText ?? "").digest("hex").slice(0, 16)}`, now);
+      } else if ((status === "failed" || status === "cancelled") && status !== row.status) {
         this.insertMessage(String(row.group_id), "task", String(row.employee_id), String(row.employee_name),
           `${status === "failed" ? "Gagal" : "Dibatalkan"} — ${task.code}${task.error ? `: ${task.error}` : ""}`,
-          groupTaskId, null, now);
+          groupTaskId, `group-terminal:${groupTaskId}:${status}:${resultTurn ?? 0}:${createHash("sha256").update(task.error ?? "").digest("hex").slice(0, 12)}`, now);
+        this.failQueuedSteers(groupTaskId, status === "failed" ? "Tugas asal gagal sebelum koreksi terkirim" : "Tugas asal dibatalkan sebelum koreksi terkirim", now);
       }
-      if ((status === "done" || status === "blocked" || status === "review") && resultText) {
+      if (newResult && terminalReply && resultText) {
+        const fresh = { ...row, status, priority: row.priority, work_item_id: row.work_item_id };
+        this.recordDecisions(fresh, resultText, now);
         this.storeReplyArtifacts(row, resultText, now);
         this.registerDeclaredSubagents(row, resultText, now);
       }
       this.touch(String(row.group_id), now);
     });
-    if ((status === "done" || status === "blocked" || status === "review") && resultText) this.processHandoffs(row, resultText);
+    if (terminalReply && resultText) this.processHandoffs(row, resultText);
+    if (task.state === "done") this.deliverNextQueuedSteer(groupTaskId);
     return true;
   }
 
