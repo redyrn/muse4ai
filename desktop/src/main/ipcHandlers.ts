@@ -164,6 +164,7 @@ export class IpcDispatcher {
         case "group.cancelTask": return g.cancelTask(String((a as { groupTaskId?: unknown }).groupTaskId ?? ""));
         case "group.freeze": return g.freeze(a.id);
         case "group.resume": return g.resume(a.id);
+        case "group.cleanupQueue": return g.cleanupQueue(a.id);
         case "group.addArtifact": return g.addArtifact(a.id, a as never);
         case "group.resolveBlocker": return g.resolveBlocker(String((a as { groupTaskId?: unknown }).groupTaskId ?? ""), (a as { evidence?: unknown }).evidence);
         case "group.completeWorkItem": return g.completeWorkItem(String((a as { workItemId?: unknown }).workItemId ?? ""));

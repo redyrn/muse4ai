@@ -69,6 +69,7 @@ export interface GroupTask {
   createdAt: number;
   updatedAt: number;
   rev: number;
+  archivedAt: number | null;
 }
 
 export interface GroupMemberStats {
@@ -356,6 +357,8 @@ export function parseGroupDecisionSignals(text: string, priority: GroupTaskPrior
 }
 
 export const GROUP_WORK_BUDGET = 25;
+/** beta.14: cap tugas aktif per grup untuk handoff/swarm; pesan langsung Redy tidak dikunci. */
+export const GROUP_ACTIVE_CAP = 25;
 export const GROUP_EVIDENCE_KINDS = ["patch", "commit", "test", "screenshot", "review", "field", "report"] as const;
 
 /** Short display name: known team names win, otherwise first word of the employee name. */

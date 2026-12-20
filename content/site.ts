@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.14",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup queue cleanup: Bekukan Grup always cancels every active task and sync never resurrects cancelled tasks, Bersihkan antrean lama archives cancelled/failed/duplicate tasks without deleting the timeline, handoffs are capped by active tasks per group while Redy's direct review/decision messages are never budget-locked, task cards stay readable, and Multica Fase 1 work-item owner, decision inbox, and steer are included.",
+      "vi": "Grup: Bekukan membatalkan semua tugas aktif, Bersihkan antrean lama mengarsipkan tugas lama, pesan langsung Redy tidak dikunci anggaran.",
+      "zh": "Grup queue cleanup: freeze cancels active tasks, archive old queue, owner/inbox/steer included.",
+      "ja": "Grup queue cleanup: freeze cancels active tasks, archive old queue, owner/inbox/steer included."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.13",
   "date": "2026-12-20",
   "bytes": null,

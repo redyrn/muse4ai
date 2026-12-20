@@ -431,6 +431,43 @@ describe("blueprint penuntasan Grup Chat beta.9", () => {
     h.db.close();
   });
 
+  it("beta.14: freeze/cleanup clear the queue, sync never resurrects, Redy direct is not budget-locked", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim", employeeIds: EMPLOYEES.map((e) => e.id) });
+    const gid = created.group.id;
+    // Pesan langsung Redy yang sama dua kali tetap membuat tugas (review/keputusan tidak dikunci dedup/anggaran).
+    svc.send(gid, "@merlin review hasil integrasi", "req-beta14-01");
+    const again = svc.send(gid, "@merlin review hasil integrasi", "req-beta14-02");
+    expect(again.tasks.filter((t) => t.employeeName === "Merlin")).toHaveLength(2);
+    svc.send(gid, "@baxter buat UI", "req-beta14-03");
+    const frozen = svc.freeze(gid);
+    expect(frozen.summary.active + frozen.summary.blocked + frozen.summary.review).toBe(0);
+    expect(frozen.tasks.every((t) => t.status === "cancelled")).toBe(true);
+    // Employee task yang kembali queued (cancel tidak mendarat) tidak menghidupkan kartu grup.
+    for (const t of h.fake.tasks.values()) t.state = "queued";
+    const afterSync = svc.detail(gid);
+    expect(afterSync.tasks.every((t) => t.status === "cancelled")).toBe(true);
+    // Bekukan ulang saat sudah beku tetap membersihkan; Resume tidak menghidupkan tugas/pekerjaan lama.
+    svc.freeze(gid);
+    const resumed = svc.resume(gid);
+    expect(resumed.tasks.every((t) => t.status === "cancelled")).toBe(true);
+    expect(resumed.workItems.every((w) => w.status === "frozen")).toBe(true);
+    // Bersihkan antrean: tugas batal diarsipkan, timeline tetap ada.
+    const msgCount = resumed.messages.length;
+    const cleaned = svc.cleanupQueue(gid);
+    expect(cleaned.tasks).toHaveLength(0);
+    expect(cleaned.group.activeTasks).toBe(0);
+    expect(cleaned.messages.length).toBeGreaterThan(msgCount);
+    expect(cleaned.messages.some((m) => m.body.includes("Antrean grup dibersihkan"))).toBe(true);
+    // Grup lain tidak tersentuh cleanup.
+    const other = svc.create({ name: "Lain", employeeIds: EMPLOYEES.map((e) => e.id) });
+    svc.send(other.group.id, "@pax dokumentasi", "req-beta14-04");
+    svc.cleanupQueue(gid);
+    expect(svc.detail(other.group.id).tasks).toHaveLength(1);
+    h.db.close();
+  });
+
   it("work item completion is evidence-gated; artifacts and blockers persist", () => {
     const h = openGroupStore();
     const svc = h.make();

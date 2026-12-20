@@ -3,6 +3,7 @@ import {
   groupStatusFromTask,
   groupTaskFingerprint,
   groupTaskTitle,
+  GROUP_ACTIVE_CAP,
   GROUP_WORK_BUDGET,
   isGroupLoopPhrase,
   MAX_GROUP_HANDOFF_DEPTH,
@@ -115,6 +116,8 @@ export class GroupService {
       const wcols = new Set((this.db.prepare("PRAGMA table_info(chat_group_work_items)").all() as Row[]).map((r) => String(r.name)));
       if (wcols.size && !wcols.has("owner_employee_id")) this.db.exec("ALTER TABLE chat_group_work_items ADD COLUMN owner_employee_id TEXT");
       if (!cols.has("last_result_turn")) this.db.exec("ALTER TABLE chat_group_tasks ADD COLUMN last_result_turn INTEGER");
+      // beta.14: arsip antrean lama — tugas terarsip hilang dari kartu/ringkasan, timeline tetap utuh.
+      if (!cols.has("archived_at")) this.db.exec("ALTER TABLE chat_group_tasks ADD COLUMN archived_at INTEGER");
       this.db.exec("DROP INDEX IF EXISTS chat_group_messages_task_result");
       this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_messages_task ON chat_group_messages(group_task_id, kind)");
       this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_decisions(
@@ -161,7 +164,7 @@ export class GroupService {
     return (this.db.prepare(`
       SELECT g.*,
         (SELECT COUNT(*) FROM chat_group_members m WHERE m.group_id=g.id) member_count,
-        (SELECT COUNT(*) FROM chat_group_tasks t WHERE t.group_id=g.id AND t.status IN ('claim','working','blocked','review')) active_tasks,
+        (SELECT COUNT(*) FROM chat_group_tasks t WHERE t.group_id=g.id AND t.status IN ('claim','working','blocked','review') AND t.archived_at IS NULL) active_tasks,
         (SELECT body FROM chat_group_messages msg WHERE msg.group_id=g.id ORDER BY msg.created_at DESC, msg.rowid DESC LIMIT 1) last_message,
         (SELECT created_at FROM chat_group_messages msg WHERE msg.group_id=g.id ORDER BY msg.created_at DESC, msg.rowid DESC LIMIT 1) last_message_at
       FROM chat_groups g WHERE g.id=?`).get(id) as Row | undefined) ?? null;
@@ -323,18 +326,29 @@ export class GroupService {
     const dedupKey = createHash("sha256").update(groupTaskFingerprint(input.member.employeeId, input.instruction)).digest("hex");
     const since = this.now() - 24 * 60 * 60 * 1000;
     const duplicate = this.db.prepare(
-      "SELECT id FROM chat_group_tasks WHERE group_id=? AND dedup_key=? AND created_at>=? AND status NOT IN ('failed','cancelled') LIMIT 1",
+      "SELECT id FROM chat_group_tasks WHERE group_id=? AND dedup_key=? AND created_at>=? AND archived_at IS NULL AND status NOT IN ('failed','cancelled') LIMIT 1",
     ).get(input.groupId, dedupKey, since) as Row | undefined;
     const workCount = workItemId
       ? Number((this.db.prepare("SELECT COUNT(*) c FROM chat_group_tasks WHERE work_item_id=?").get(workItemId) as Row).c)
       : 0;
-    const preventReason = duplicate
-      ? "tugas duplikat dicegah (target dan tujuan sama dalam 24 jam)"
-      : workItemId && workCount >= GROUP_WORK_BUDGET
-        ? `anggaran tugas pekerjaan tercapai (${GROUP_WORK_BUDGET}); perlu keputusan Redy/Juno untuk lanjut`
-        : input.parent && isGroupLoopPhrase(input.instruction)
-          ? "loop semantik dicegah (meminta kontrak/bukti yang sama berulang)"
-          : null;
+    // beta.14: pesan langsung Redy (parent null) tidak dikunci dedup/anggaran —
+    // review/keputusan penting selalu bisa masuk. Handoff employee dibatasi
+    // dedup, anggaran pekerjaan, loop semantik, dan cap tugas aktif per grup.
+    const activeCount = Number((this.db.prepare(
+      "SELECT COUNT(*) c FROM chat_group_tasks WHERE group_id=? AND archived_at IS NULL AND status IN ('claim','working','blocked','review')",
+    ).get(input.groupId) as Row).c);
+    const redyDecision = !input.parent && /\b(review|keputusan|vonis|persetujuan|approval)\b/i.test(input.instruction);
+    const preventReason = redyDecision
+      ? null
+      : duplicate
+        ? "tugas duplikat dicegah (target dan tujuan sama dalam 24 jam)"
+        : input.parent && activeCount >= GROUP_ACTIVE_CAP
+          ? `batas tugas aktif grup tercapai (${GROUP_ACTIVE_CAP}); bersihkan antrean lama atau tunggu tugas selesai`
+          : input.parent && workItemId && workCount >= GROUP_WORK_BUDGET
+            ? `anggaran tugas pekerjaan tercapai (${GROUP_WORK_BUDGET}); perlu keputusan Redy/Juno untuk lanjut`
+            : input.parent && isGroupLoopPhrase(input.instruction)
+              ? "loop semantik dicegah (meminta kontrak/bukti yang sama berulang)"
+              : null;
     if (preventReason) {
       const at = this.now();
       this.repo.tx(() => {
@@ -480,11 +494,12 @@ export class GroupService {
 
   /** F2 Bekukan Grup: cancel every active group task, block new handoffs/tasks until resume. */
   freeze(groupId: string): GroupDetail {
-    const group = this.mustGroup(groupId);
-    if (group.frozenAt) return this.detail(groupId);
+    this.mustGroup(groupId);
+    // beta.14: Bekukan selalu membersihkan antrean aktif, walau grup sudah beku
+    // (tugas lama bisa hidup lagi lewat sinkronisasi sebelum perbaikan ini).
     const now = this.now();
     const active = this.db.prepare(
-      "SELECT id, employee_task_code FROM chat_group_tasks WHERE group_id=? AND status IN ('claim','working','blocked','review')",
+      "SELECT id, employee_task_code FROM chat_group_tasks WHERE group_id=? AND archived_at IS NULL AND status IN ('claim','working','blocked','review')",
     ).all(groupId) as Row[];
     for (const r of active) {
       const code = S(r.employee_task_code);
@@ -492,7 +507,7 @@ export class GroupService {
     }
     this.repo.tx(() => {
       this.db.prepare("UPDATE chat_groups SET frozen_at=? WHERE id=?").run(now, groupId);
-      this.db.prepare("UPDATE chat_group_tasks SET status='cancelled', updated_at=?, rev=? WHERE group_id=? AND status IN ('claim','working','blocked','review')")
+      this.db.prepare("UPDATE chat_group_tasks SET status='cancelled', updated_at=?, rev=? WHERE group_id=? AND archived_at IS NULL AND status IN ('claim','working','blocked','review')")
         .run(now, this.repo.nextRev(), groupId);
       this.db.prepare("UPDATE chat_group_work_items SET status='frozen', updated_at=?, rev=? WHERE group_id=? AND status NOT IN ('done','failed')")
         .run(now, this.repo.nextRev(), groupId);
@@ -515,11 +530,51 @@ export class GroupService {
     const now = this.now();
     this.repo.tx(() => {
       this.db.prepare("UPDATE chat_groups SET frozen_at=NULL WHERE id=?").run(groupId);
-      this.db.prepare("UPDATE chat_group_work_items SET status='running', updated_at=?, rev=? WHERE group_id=? AND status='frozen'")
-        .run(now, this.repo.nextRev(), groupId);
+      // beta.14: Resume tidak menghidupkan pekerjaan/tugas lama yang dibekukan;
+      // pekerjaan frozen tetap frozen, pesan baru membuat pekerjaan baru.
       // Resume grup TIDAK menghidupkan run/sub-agen SWARM lama yang dibekukan:
       // kepala sudah dibatalkan, run tetap frozen; SWARM baru membuat run baru.
       this.insertMessage(groupId, "system", null, "Sistem", "Grup dilanjutkan (resume) — tugas baru diterima lagi; tugas lama yang dibatalkan tidak dihidupkan.", null, null, now);
+      this.touch(groupId, now);
+    });
+    this.changed(groupId);
+    return this.detail(groupId);
+  }
+
+  /**
+   * beta.14 Bersihkan antrean lama: batalkan semua tugas aktif grup ini lalu
+   * arsipkan tugas batal/gagal dan duplikat selesai (simpan yang terbaru per
+   * sidik jari). Timeline, artefak, keputusan, dan pekerjaan tidak dihapus.
+   */
+  cleanupQueue(groupId: string): GroupDetail {
+    this.mustGroup(groupId);
+    const now = this.now();
+    const active = this.db.prepare(
+      "SELECT id, employee_task_code FROM chat_group_tasks WHERE group_id=? AND archived_at IS NULL AND status IN ('claim','working','blocked','review')",
+    ).all(groupId) as Row[];
+    for (const r of active) {
+      const code = S(r.employee_task_code);
+      if (code) { try { this.staff.tasks.cancel(code); } catch { /* already terminal */ } }
+    }
+    let archived = 0;
+    this.repo.tx(() => {
+      this.db.prepare("UPDATE chat_group_tasks SET status='cancelled', updated_at=?, rev=? WHERE group_id=? AND archived_at IS NULL AND status IN ('claim','working','blocked','review')")
+        .run(now, this.repo.nextRev(), groupId);
+      this.db.prepare("UPDATE chat_group_steers SET status='failed', error='Antrean grup dibersihkan sebelum koreksi terkirim' WHERE group_id=? AND status IN ('queued','sending')")
+        .run(groupId);
+      // Arsipkan semua batal/gagal + duplikat selesai (sisakan terbaru per dedup_key).
+      const res = this.db.prepare(`UPDATE chat_group_tasks SET archived_at=?, updated_at=?, rev=?
+        WHERE group_id=? AND archived_at IS NULL AND (
+          status IN ('cancelled','failed')
+          OR (status='done' AND dedup_key IS NOT NULL AND id NOT IN (
+            SELECT id FROM chat_group_tasks t2 WHERE t2.group_id=chat_group_tasks.group_id
+              AND t2.dedup_key=chat_group_tasks.dedup_key AND t2.status='done' AND t2.archived_at IS NULL
+            ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1))
+        )`).run(now, now, this.repo.nextRev(), groupId);
+      archived = Number(res.changes ?? 0);
+      this.insertMessage(groupId, "system", null, "Sistem",
+        `Antrean grup dibersihkan oleh Redy — ${active.length} tugas aktif dibatalkan, ${archived} tugas lama diarsipkan. Timeline dan bukti tetap tersimpan.`,
+        null, null, now);
       this.touch(groupId, now);
     });
     this.changed(groupId);
@@ -1163,6 +1218,10 @@ export class GroupService {
   private syncGroupTask(groupTaskId: string): boolean {
     const row = this.db.prepare("SELECT * FROM chat_group_tasks WHERE id=?").get(groupTaskId) as Row | undefined;
     if (!row || !row.employee_task_code) return false;
+    // beta.14: tugas batal/terarsip tidak pernah dihidupkan lagi oleh sinkronisasi
+    // status employee (akar 137 tugas aktif setelah Bekukan).
+    if (row.archived_at !== null && row.archived_at !== undefined) return false;
+    if (String(row.status) === "cancelled") return false;
     let task: Task;
     try {
       task = this.staff.tasks.get(String(row.employee_task_code));
@@ -1327,7 +1386,7 @@ export class GroupService {
   }
 
   private tasks(groupId: string): GroupTask[] {
-    const rows = this.db.prepare("SELECT * FROM chat_group_tasks WHERE group_id=? ORDER BY created_at DESC, rowid DESC LIMIT 200").all(groupId) as Row[];
+    const rows = this.db.prepare("SELECT * FROM chat_group_tasks WHERE group_id=? AND archived_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 200").all(groupId) as Row[];
     return rows.map((r) => ({
       id: String(r.id),
       groupId: String(r.group_id),
@@ -1354,6 +1413,7 @@ export class GroupService {
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
       rev: Number(r.rev),
+      archivedAt: N(r.archived_at),
     }));
   }
 }

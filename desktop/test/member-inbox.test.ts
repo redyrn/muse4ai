@@ -21,7 +21,7 @@ const task = (id: string, employeeId: string, extra: Partial<GroupTask> = {}): G
   employeeTaskSeq: 1, employeeTaskCode: "V-0001", title: "t", prompt: "p", status: "done", priority: "normal",
   blocker: null, followUpOwner: null, resultText: null, error: null, parentGroupTaskId: null,
   rootGroupTaskId: id, workItemId: null, handoffDepth: 0, handoffFromEmployeeId: null, handoffFromName: null,
-  createdAt: 1, updatedAt: 1, rev: 1, ...extra,
+  createdAt: 1, updatedAt: 1, rev: 1, archivedAt: null, ...extra,
 });
 
 const detail: Pick<GroupDetail, "members" | "messages" | "tasks" | "blockers" | "artifacts"> = {

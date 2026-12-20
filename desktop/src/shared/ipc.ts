@@ -255,6 +255,7 @@ export const COMMANDS = {
   "group.cancelTask": z.object({ groupTaskId: id }),
   "group.freeze": z.object({ id }),
   "group.resume": z.object({ id }),
+  "group.cleanupQueue": z.object({ id }),
   "group.addArtifact": z.object({ id, name: z.string().max(200), kind: z.string().max(40).optional(), content: z.string().max(200_000), workItemId: id.optional(), groupTaskId: id.optional() }),
   "group.resolveBlocker": z.object({ groupTaskId: id, evidence: z.string().max(2000) }),
   "group.completeWorkItem": z.object({ workItemId: id }),

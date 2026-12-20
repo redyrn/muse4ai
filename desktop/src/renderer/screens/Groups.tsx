@@ -1236,16 +1236,28 @@ export function Groups() {
 
       {tabPanel("tugas", (
         <>
-          <h3 className="text-base font-semibold text-ink">Kartu Tugas</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-ink">Kartu Tugas</h3>
+            {detail && detail.tasks.length > 0 && (
+              <Button size="sm" onClick={() => { if (window.confirm("Bersihkan antrean lama grup ini? Semua tugas aktif dibatalkan, tugas batal/gagal dan duplikat selesai diarsipkan. Timeline dan bukti tidak dihapus.")) void call<GroupDetail>("group.cleanupQueue", { id: detail.group.id }).then(setDetail).catch(() => undefined); }}>
+                Bersihkan antrean lama
+              </Button>
+            )}
+          </div>
+          {detail && (
+            <p className="mt-1 text-xs text-ink-2">
+              {detail.summary.active + detail.summary.blocked + detail.summary.review} aktif · {detail.summary.done} selesai · {detail.summary.cancelled} dibatalkan
+            </p>
+          )}
           {(detail?.tasks.length ?? 0) === 0 ? (
             <p className="mt-2 text-sm text-ink-2">Belum ada tugas. Tag anggota di composer untuk membuat tugas nyata.</p>
           ) : (
             <ul className="mt-3 flex flex-col gap-2.5">
-              {detail!.tasks.map((t) => (
+              {detail!.tasks.slice(0, 60).map((t) => (
                 <li key={t.id} className="rounded-[14px] bg-surface p-3 shadow-sm">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="min-w-0 text-sm font-semibold text-ink">{t.title}</span>
-                    <Pill tone={TONE[t.status]}>{GROUP_TASK_LABEL[t.status]}</Pill>
+                  <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
+                    <span className="min-w-0 flex-1 basis-40 break-words text-sm font-semibold leading-snug text-ink">{t.title}</span>
+                    <span className="shrink-0"><Pill tone={TONE[t.status]}>{GROUP_TASK_LABEL[t.status]}</Pill></span>
                   </div>
                   <p className="mt-1 text-xs text-ink-2">
                     {t.employeeName}{t.employeeTaskCode ? ` · ${t.employeeTaskCode}` : ""} · {time(t.createdAt)}
@@ -1283,6 +1295,9 @@ export function Groups() {
                 </li>
               ))}
             </ul>
+          )}
+          {(detail?.tasks.length ?? 0) > 60 && (
+            <p className="mt-2 text-xs text-ink-2">Menampilkan 60 kartu terbaru dari {detail!.tasks.length}. Bersihkan antrean lama untuk mengarsipkan sisanya.</p>
           )}
         </>
       ))}
