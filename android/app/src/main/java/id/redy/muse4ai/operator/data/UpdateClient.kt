@@ -38,12 +38,23 @@ class UpdateException(message: String) : Exception(message)
  */
 class UpdateClient(private val context: Context) {
 
-    suspend fun fetchManifest(): UpdateCore.Manifest = withContext(Dispatchers.IO) {
+    suspend fun fetchManifest(includePrerelease: Boolean = UpdateCore.DEFAULT_INCLUDE_PRERELEASE): UpdateCore.Manifest = withContext(Dispatchers.IO) {
         val body = openValidated(UpdateCore.MANIFEST_URL, kind = "manifest") { connection ->
             readBounded(connection, UpdateCore.MAX_MANIFEST_BYTES, "Manifest update")
         }
         when (val result = UpdateCore.parseManifest(body.toString(Charsets.UTF_8))) {
-            is UpdateCore.ParseResult.Ok -> result.manifest
+            is UpdateCore.ParseResult.Ok -> {
+                val manifest = result.manifest
+                val releaseVer = manifest.releaseVersion
+                if (releaseVer != null && !UpdateCore.shouldAcceptRelease(
+                        isPrerelease = releaseVer.contains('-', ignoreCase = false),
+                        includePrerelease = includePrerelease
+                    )
+                ) {
+                    throw UpdateException("Rilis prerelease ($releaseVer) dilewati (kanal stabil).")
+                }
+                manifest
+            }
             is UpdateCore.ParseResult.Error -> throw UpdateException(result.message)
         }
     }

@@ -27,6 +27,12 @@ object UpdateCore {
     /** Batas keras ukuran APK update (100 MiB; gate APK sendiri ≤ 25 MB). */
     const val MAX_APK_BYTES: Long = 100L * 1024 * 1024
 
+    /** Flag opt-in rilis prerelease; default false agar kanal stabil tetap terjaga. */
+    const val DEFAULT_INCLUDE_PRERELEASE: Boolean = false
+
+    fun shouldAcceptRelease(isPrerelease: Boolean, includePrerelease: Boolean = DEFAULT_INCLUDE_PRERELEASE): Boolean =
+        includePrerelease || !isPrerelease
+
     private const val REPO_PATH = "/redyrn/muse4ai"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
     private val VERSION_REGEX =

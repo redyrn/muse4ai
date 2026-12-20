@@ -943,7 +943,7 @@ private fun OperatorApp() {
                                 error = "Prompt masih kosong."
                             } else {
                                 val title = draftTitle.trim().ifBlank { null }
-                                val requestId = UUID.randomUUID().toString()
+                                val requestId = QueueLogic.ensureRequestId(null, "android")
                                 val currentSession = session
                                 scope.launch {
                                     loading = true
@@ -968,7 +968,11 @@ private fun OperatorApp() {
                                         refreshAll()
                                     } catch (e: ApiException) {
                                         if (e.isNetwork || e.httpStatus == 429 || (e.httpStatus ?: 0) in 500..599) {
-                                            queue = store.loadQueue()
+                                            val updatedQueue = store.loadQueue().map { item ->
+                                                if (item.requestId == requestId) item.copy(attempts = item.attempts + 1) else item
+                                            }
+                                            store.saveQueue(updatedQueue)
+                                            queue = updatedQueue
                                             enqueueQueueRetry(context)
                                             draftPrompt = ""; draftTitle = ""
                                             store.clearDraft()

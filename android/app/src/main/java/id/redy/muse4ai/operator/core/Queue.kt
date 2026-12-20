@@ -62,6 +62,11 @@ object QueueLogic {
             if (it.requestId == requestId) it.copy(attempts = it.attempts + 1) else it
         }
 
+    fun ensureRequestId(candidate: String?, fallbackPrefix: String = "req"): String {
+        val trimmed = candidate?.trim().orEmpty()
+        return if (trimmed.isNotEmpty()) trimmed else "$fallbackPrefix-${System.currentTimeMillis()}"
+    }
+
     fun serialize(queue: List<QueuedTask>): String =
         Json.stringify(queue.map { it.toMap() })
 

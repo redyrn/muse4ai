@@ -268,6 +268,7 @@ export default {
   "Tệp lớn hơn {MCP_FILE_TEXT_MAX_BYTES} KB — đọc qua GET /v1/employees/{ref}/files/{path}": "File exceeds {MCP_FILE_TEXT_MAX_BYTES} KB — read it via GET /v1/employees/{ref}/files/{path}",
   "Điều hành nhân viên": "Operate employees",
   "Điều hành nhân viên: xem và giao mọi việc, tải kết quả": "Operate employees: view and assign every task, download results",
+  "Đã đạt giới hạn {OPERATOR_PAIRING_ACTIVE_MAX} yêu cầu ghép thiết bị aktif": "Reached the limit of {OPERATOR_PAIRING_ACTIVE_MAX} active device pairing requests",
   "Khoá này không có quyền điều hành nhân viên — ghép thiết bị điều hành, hoặc tạo khoá “Điều hành nhân viên”": "This key may not operate employees — pair an operator device, or create an “Operate employees” key",
   "Chỉ tích cho thiết bị điều hành của chính bạn. Không tích thì ứng dụng vẫn kết nối được, với các quyền còn lại.": "Tick this only for your own operator device. Without it the app still connects, with the other permissions.",
   "Yêu cầu ghép thiết bị không còn chờ phê duyệt": "The device pairing request is no longer waiting for approval",

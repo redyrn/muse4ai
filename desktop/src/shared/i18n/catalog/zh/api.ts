@@ -268,6 +268,7 @@ export default {
   "Tệp lớn hơn {MCP_FILE_TEXT_MAX_BYTES} KB — đọc qua GET /v1/employees/{ref}/files/{path}": "文件超过 {MCP_FILE_TEXT_MAX_BYTES} KB——请通过 GET /v1/employees/{ref}/files/{path} 读取",
   "Điều hành nhân viên": "运营员工",
   "Điều hành nhân viên: xem và giao mọi việc, tải kết quả": "运营员工：查看和分配所有任务，下载结果",
+  "Đã đạt giới hạn {OPERATOR_PAIRING_ACTIVE_MAX} yêu cầu ghép thiết bị aktif": "已达到 {OPERATOR_PAIRING_ACTIVE_MAX} 个活跃设备配对请求上限",
   "Khoá này không có quyền điều hành nhân viên — ghép thiết bị điều hành, hoặc tạo khoá “Điều hành nhân viên”": "此密钥无权运营员工——请配对运营设备，或创建“运营员工”密钥",
   "Chỉ tích cho thiết bị điều hành của chính bạn. Không tích thì ứng dụng vẫn kết nối được, với các quyền còn lại.": "仅当这是你自己的运营设备时才勾选。不勾选时应用仍可连接，并拥有其他权限。",
   "Yêu cầu ghép thiết bị không còn chờ phê duyệt": "设备配对请求已不再等待批准",

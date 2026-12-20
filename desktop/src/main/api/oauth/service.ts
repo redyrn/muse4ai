@@ -90,6 +90,7 @@ export interface ClientView {
 }
 
 const GRANTS_ALLOWED = new Set(["authorization_code", "refresh_token"]);
+const OPERATOR_PAIRING_ACTIVE_MAX = 8;
 
 export class OAuthService {
   private deviceTouchedAt = new Map<string, number>();
@@ -467,6 +468,10 @@ export class OAuthService {
 
   // ---------------------------------------------------------------- Server Login operator pairing
   createOperatorPairing(now = this.d.now()): { pairingId: string; userCode: string; expiresAt: number } {
+    const activePairings = this.d.store.listPairings(now).filter((p) => p.status === "pending_claim" || p.status === "pending_approval");
+    if (activePairings.length >= OPERATOR_PAIRING_ACTIVE_MAX) {
+      bad(429, "too_many_pairings", `Đã đạt giới hạn ${OPERATOR_PAIRING_ACTIVE_MAX} yêu cầu ghép thiết bị aktif`);
+    }
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let userCode = "";
     while (userCode.length < 8) for (const b of Buffer.from(opaque(16), "base64url")) { if (b < 248) userCode += alphabet[b % alphabet.length]; if (userCode.length === 8) break; }

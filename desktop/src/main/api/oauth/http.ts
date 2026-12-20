@@ -164,6 +164,13 @@ export function isOAuthPath(pathname: string): boolean {
   return OAUTH_PATHS.has(pathname);
 }
 
+export function parseOperatorGrantFlags(form: Record<string, string>): { staff: boolean; operator: boolean } {
+  return {
+    staff: form.grant_staff === "1",
+    operator: form.grant_operator === "1",
+  };
+}
+
 export class OAuthHttp {
   constructor(private d: OAuthHttpDeps) {}
 
@@ -206,7 +213,7 @@ export class OAuthHttp {
         // read before deciding: an answered request is no longer in the waiting list
         const asked = this.d.svc.pending().find((c) => c.id === id) ?? null;
         try {
-          const out = this.d.svc.decide(id, decision, form.pairing ?? null, locale, { staff: form.grant_staff === "1", operator: form.grant_operator === "1" });
+          const out = this.d.svc.decide(id, decision, form.pairing ?? null, locale, parseOperatorGrantFlags(form));
           if (out.decision === "deny")
             return this.html(res, 200, messageHtml(locale, tl(locale, "Đã hủy kết nối"), tl(locale, "Không có quyền nào được cấp. Bạn có thể thử lại bất cứ lúc nào.")));
           return this.html(res, 200, returnHtml(locale, asked?.clientName ?? tl(locale, "ứng dụng"), out.redirect), HEADERS);
@@ -215,8 +222,9 @@ export class OAuthHttp {
             // A wrong code is recoverable on the same page; anything else means the request is gone.
             if (e.retryable) {
               const waiting = this.d.svc.pending().find((c) => c.id === id);
+              const flags = parseOperatorGrantFlags(form);
               if (waiting)
-                return this.html(res, 400, consentHtml(locale, waiting, tl(locale, "Mã chưa đúng — hãy xem lại cửa sổ Muse4AI rồi nhập lại."), form.grant_staff === "1", form.grant_operator === "1"));
+                return this.html(res, 400, consentHtml(locale, waiting, tl(locale, "Mã chưa đúng — hãy xem lại cửa sổ Muse4AI rồi nhập lại."), flags.staff, flags.operator));
             }
             return this.html(
               res,

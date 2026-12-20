@@ -644,11 +644,22 @@ export class GroupService {
     ).get(workItemId) as Row).c);
     if (openDecisions) throw new CommandError(`Pekerjaan belum bisa Selesai — masih ada ${openDecisions} keputusan open di inbox keputusan`, "validation");
     const now = this.now();
-    this.repo.tx(() => {
+    const blockingTasks = this.repo.tx(() => {
+      const pendingCount = Number((this.db.prepare(
+        "SELECT COUNT(*) c FROM chat_group_tasks WHERE work_item_id=? AND archived_at IS NULL AND status IN ('claim','working','blocked','review')",
+      ).get(workItemId) as Row).c);
+      if (pendingCount > 0) return pendingCount;
       this.db.prepare("UPDATE chat_group_work_items SET status='done', updated_at=?, rev=? WHERE id=?").run(now, this.repo.nextRev(), workItemId);
       this.insertMessage(String(row.group_id), "system", null, "Sistem", `Pekerjaan SELESAI — ${String(row.title)} (semua bukti wajib terhubung)`, null, null, now);
       this.touch(String(row.group_id), now);
+      return 0;
     });
+    if (blockingTasks > 0) {
+      throw new CommandError(
+        `Pekerjaan belum bisa Selesai — masih ada ${blockingTasks} tugas aktif/blocked/review (status tetap berjalan)`,
+        "validation",
+      );
+    }
     this.changed(String(row.group_id));
     return this.detail(String(row.group_id));
   }
@@ -691,8 +702,9 @@ export class GroupService {
     if (!text || text.length > 2000) throw new CommandError("Resolusi keputusan wajib diisi (maksimal 2.000 karakter)", "validation");
     const now = this.now();
     this.repo.tx(() => {
-      this.db.prepare("UPDATE chat_group_decisions SET status='resolved', resolved_at=?, evidence=? WHERE id=? AND status='open'")
+      const updated = this.db.prepare("UPDATE chat_group_decisions SET status='resolved', resolved_at=?, evidence=? WHERE id=? AND status='open'")
         .run(now, text, decisionId);
+      if (updated.changes === 0) return;
       const groupTaskId = S(row.group_task_id);
       if (groupTaskId && (String(row.kind) === "blocked" || String(row.kind) === "critical")) {
         this.db.prepare(`UPDATE chat_group_tasks SET blocker_resolved_at=COALESCE(blocker_resolved_at, ?),
@@ -814,7 +826,8 @@ export class GroupService {
     };
     for (const signal of parseGroupDecisionSignals(resultText, priority)) {
       const normalized = signal.detail.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
-      const dedupKey = createHash("sha256").update(`${String(row.id)}\n${signal.kind}\n${normalized}`).digest("hex");
+      const turnScope = S(row.employee_task_code) || String(row.id);
+      const dedupKey = createHash("sha256").update(`${turnScope}\n${signal.kind}\n${normalized}`).digest("hex");
       this.db.prepare(`INSERT OR IGNORE INTO chat_group_decisions
         (id,group_id,work_item_id,group_task_id,kind,title,detail,status,critical,priority,dedup_key,created_at,resolved_at,evidence)
         VALUES(?,?,?,?,?,?,?,'open',?,?,?,?,NULL,NULL)`)
@@ -825,10 +838,9 @@ export class GroupService {
   }
 
   private backfilledDecisionGroups = new Set<string>();
-  /** One scan per service instance so pre-v13 replies enter the inbox; dedup keeps it idempotent. */
+  /** One scan per service instance so pre-v13 replies enter the inbox; retries if empty/transient. */
   private backfillDecisions(groupId: string): void {
     if (this.backfilledDecisionGroups.has(groupId)) return;
-    this.backfilledDecisionGroups.add(groupId);
     try {
       const rows = this.db.prepare(
         "SELECT * FROM chat_group_tasks WHERE group_id=? AND result_text IS NOT NULL ORDER BY created_at DESC LIMIT 200",
@@ -837,7 +849,10 @@ export class GroupService {
       this.repo.tx(() => {
         for (const row of rows) this.recordDecisions(row, String(row.result_text), Number(row.updated_at ?? now));
       });
-    } catch { /* decisions table appears with migration/ensure */ }
+      this.backfilledDecisionGroups.add(groupId);
+    } catch (err) {
+      console.warn("[groups] backfillDecisions retry pending:", err instanceof Error ? err.message : String(err));
+    }
   }
 
   private steerPrompt(steer: Row, taskRow: Row): string {
@@ -931,10 +946,20 @@ export class GroupService {
         "SELECT COUNT(*) c FROM chat_group_decisions WHERE work_item_id=? AND status='open'",
       ).get(String(r.id)) as Row).c);
       const stored = String(r.status);
+      const activeTasks = Number(counts.total ?? 0) - Number(counts.done ?? 0);
+      const resolvedStatus = (
+        stored === "done" && activeTasks > 0
+          ? "running"
+          : stored === "done" || stored === "frozen" || stored === "failed"
+            ? stored
+            : blocked
+              ? "blocked"
+              : "running"
+      ) as GroupWorkItem["status"];
       return {
         id: String(r.id), groupId, title: String(r.title), goal: String(r.goal ?? ""),
         priority: (S(r.priority) as GroupWorkItem["priority"]) ?? "normal",
-        status: (stored === "done" || stored === "frozen" || stored === "failed" ? stored : blocked ? "blocked" : "running") as GroupWorkItem["status"],
+        status: resolvedStatus,
         criteria: JSON.parse(String(r.criteria_json || "[]")) as string[],
         evidenceKinds: kinds,
         ownerEmployeeId, ownerName, openDecisionCount,
@@ -1019,7 +1044,7 @@ export class GroupService {
     if (!goal || goal.length > 32000) throw new CommandError("Tujuan SWARM wajib diisi (maksimal 32.000 karakter)", "validation");
     const mode: SwarmMode = isSwarmMode(modeInput) ? modeInput : "aman";
     const spec = SWARM_MODES[mode];
-    if (spec.needsConfirm && !confirmLarge) {
+    if (spec.needsConfirm && confirmLarge !== true) {
       throw new CommandError("Mode SWARM Besar (8/employee, total 40) hanya dengan konfirmasi eksplisit Redy", "validation");
     }
     if (group.frozenAt) throw new CommandError("Grup dibekukan — Resume grup dulu sebelum memerintahkan SWARM", "validation");

@@ -83,6 +83,10 @@ export function validateSwarmQuota(
   if (allocations.some((n) => !Number.isInteger(n) || n < 0)) {
     return { ok: false, total, borrowed, reason: "Alokasi sub-agen harus bilangan bulat >= 0" };
   }
+  const slack = Math.max(0, spec.total - allocations.length * spec.perEmployee);
+  if (borrowed > slack) {
+    return { ok: false, total, borrowed, reason: `Pinjaman sub-agen ${borrowed} melewati kuota menganggur (${slack})` };
+  }
   if (total > spec.total) {
     return { ok: false, total, borrowed, reason: `Total sub-agen ${total} melewati batas Mode ${spec.label} (${spec.total})` };
   }

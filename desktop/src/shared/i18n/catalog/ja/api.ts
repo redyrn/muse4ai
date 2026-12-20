@@ -249,6 +249,7 @@ export default {
   "Tệp lớn hơn {MCP_FILE_TEXT_MAX_BYTES} KB — đọc qua GET /v1/employees/{ref}/files/{path}": "ファイルが{MCP_FILE_TEXT_MAX_BYTES} KBを超えています — GET /v1/employees/{ref}/files/{path}で読み取ってください",
   "Điều hành nhân viên": "社員を運用",
   "Điều hành nhân viên: xem và giao mọi việc, tải kết quả": "社員を運用：すべてのタスクを表示・割り当てし、結果をダウンロードする",
+  "Đã đạt giới hạn {OPERATOR_PAIRING_ACTIVE_MAX} yêu cầu ghép thiết bị aktif": "操作デバイス連携リクエストの上限（{OPERATOR_PAIRING_ACTIVE_MAX}件）に達しました",
   "Khoá này không có quyền điều hành nhân viên — ghép thiết bị điều hành, hoặc tạo khoá “Điều hành nhân viên”": "このキーには社員を運用する権限がありません。運用デバイスをペアリングするか、「社員を運用」キーを作成してください",
   "Chỉ tích cho thiết bị điều hành của chính bạn. Không tích thì ứng dụng vẫn kết nối được, với các quyền còn lại.": "自分のオペレーターデバイスの場合にのみチェックしてください。チェックしなくても、アプリは他の権限で接続できます。",
   "Yêu cầu ghép thiết bị không còn chờ phê duyệt": "デバイスのペアリング要求は承認待ちではありません",

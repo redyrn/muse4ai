@@ -220,6 +220,7 @@ export function Groups() {
   // clientRequestId steer dibuat sekali per composer dan dipakai ulang saat retry: idempoten.
   const steerRequestIdRef = useRef<string>("");
   const [ownerSaving, setOwnerSaving] = useState(false);
+  const ownerSavingRef = useRef(false);
   const nearBottomRef = useRef(true);
   const prevGroupRef = useRef<string | null>(null);
   const prevCountRef = useRef(0);
@@ -619,14 +620,20 @@ export function Groups() {
   };
 
   const resolveDecision = async (item: DecisionItem) => {
-    const evidence = (resolutionEvidence[item.key] ?? "").trim();
+    const resolveKey = item.decisionId ?? item.key;
+    const evidence = (resolutionEvidence[resolveKey] ?? resolutionEvidence[item.key] ?? "").trim();
     if (!evidence || resolvingId || !item.decisionId) return;
-    setResolvingId(item.key);
+    setResolvingId(resolveKey);
     try {
       // IPC tunggal kanonis group.resolveDecision untuk semua resolusi keputusan.
       const d = await call<GroupDetail>("group.resolveDecision", { decisionId: item.decisionId, evidence });
       setDetail(d);
-      setResolutionEvidence((prev) => ({ ...prev, [item.key]: "" }));
+      setResolutionEvidence((prev) => {
+        const next = { ...prev };
+        delete next[resolveKey];
+        delete next[item.key];
+        return next;
+      });
     } catch {
       /* toast dari call(); bukti tetap di input agar bisa dikirim ulang */
     } finally {
@@ -636,16 +643,18 @@ export function Groups() {
 
   const setWorkItemOwner = async (workItemId: string, ownerEmployeeId: string) => {
     if (ownerSaving) return;
+    ownerSavingRef.current = true;
     setOwnerSaving(true);
     try {
       const d = await call<GroupDetail>("group.setWorkItemOwner", {
         workItemId,
         ownerEmployeeId: ownerEmployeeId || null,
       });
-      setDetail(d);
+      if (d) setDetail(d);
     } catch {
       /* toast dari call(); pilihan pemilik kembali ke nilai detail terakhir */
     } finally {
+      ownerSavingRef.current = false;
       setOwnerSaving(false);
     }
   };

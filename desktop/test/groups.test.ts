@@ -488,8 +488,31 @@ describe("blueprint penuntasan Grup Chat beta.9", () => {
     for (const kind of ["test", "review", "field"]) {
       detail = svc.addArtifact(created.group.id, { name: `Bukti ${kind}`, kind, content: `${kind} lulus`, workItemId: work.id });
     }
-    detail = svc.completeWorkItem(work.id);
-    expect(detail.workItems[0].status).toBe("done");
+    expect(() => svc.completeWorkItem(work.id)).toThrow(/tugas aktif\/blocked\/review/);
+    detail = svc.detail(created.group.id);
+    expect(detail.workItems[0].status).toBe("running");
+    h.db.close();
+  });
+
+  it("rejects completeWorkItem for active, blocked, and review tasks without persisting done", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim", employeeIds: EMPLOYEES.map((e) => e.id) });
+    const sent = svc.send(created.group.id, "@baxter buat UI lega", "req-work-guards");
+    const work = sent.workItems[0];
+    const task = sent.tasks[0];
+    for (const kind of ["patch", "test", "review", "field"]) {
+      svc.addArtifact(created.group.id, { name: `Bukti ${kind}`, kind, content: `${kind} lulus`, workItemId: work.id });
+    }
+    for (const status of ["claim", "working", "blocked", "review"] as const) {
+      h.db.prepare("UPDATE chat_group_tasks SET status=? WHERE id=?").run(status, task.id);
+      expect(() => svc.completeWorkItem(work.id)).toThrow(/tugas aktif\/blocked\/review/);
+      const row = h.db.prepare("SELECT status FROM chat_group_work_items WHERE id=?").get(work.id) as { status: string };
+      expect(row.status).not.toBe("done");
+    }
+    h.db.prepare("UPDATE chat_group_tasks SET status='done', archived_at=? WHERE work_item_id=?").run(Date.now(), work.id);
+    const doneDetail = svc.completeWorkItem(work.id);
+    expect(doneDetail.workItems[0].status).toBe("done");
     h.db.close();
   });
 });

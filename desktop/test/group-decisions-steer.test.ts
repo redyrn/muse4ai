@@ -184,6 +184,7 @@ describe("Multica Fase 1 backend kanonis", () => {
     const approval = detail.decisions.find((d) => d.kind === "approval")!;
     detail = svc.resolveDecision(approval.id, "Disetujui Redy di grup");
     expect(detail.workItems[0].openDecisionCount).toBe(0);
+    h.db.prepare("UPDATE chat_group_tasks SET status='done', archived_at=? WHERE work_item_id=?").run(Date.now(), work.id);
     detail = svc.completeWorkItem(work.id);
     expect(detail.workItems[0].status).toBe("done");
     h.db.close();

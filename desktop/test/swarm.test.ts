@@ -121,8 +121,8 @@ describe("SWARM rules", () => {
     expect(SWARM_MODES.normal).toMatchObject({ perEmployee: 5, total: 25 });
     expect(SWARM_MODES.besar).toMatchObject({ perEmployee: 8, total: 40, needsConfirm: true });
     expect(validateSwarmQuota([3, 3, 3, 3, 3], "aman")).toMatchObject({ ok: true, total: 15, borrowed: 0 });
-    // Baxter pinjam 2 kuota menganggur Pax: total tetap 15.
-    expect(validateSwarmQuota([3, 5, 3, 3, 1], "aman")).toMatchObject({ ok: true, total: 15, borrowed: 2 });
+    // Kontrak baru: pinjaman tidak boleh melewati slack (0 saat semua 5 slot terisi penuh).
+    expect(validateSwarmQuota([3, 5, 3, 3, 1], "aman")).toMatchObject({ ok: false, total: 15, borrowed: 2 });
     expect(validateSwarmQuota([3, 5, 3, 3, 3], "aman").ok).toBe(false);
   });
 

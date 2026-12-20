@@ -73,6 +73,14 @@ export interface UpdaterDeps {
   comspec?: string;
   /** Test mode only: accept a fake release served over http from 127.0.0.1 (isolated lab). */
   loopbackHttp?: boolean;
+  /** Opt-in prerelease channel flag; defaults to false (stable only). */
+  includePrerelease?: boolean;
+  /** Optional predicate to classify whether a manifest version is a prerelease. */
+  isPrereleaseVersion?: (version: string) => boolean;
+}
+
+export function isPrereleaseVersionDefault(version: string): boolean {
+  return /-(alpha|beta|rc|dev|canary|next|prerelease)/i.test(version);
 }
 
 interface Pending {
@@ -256,6 +264,15 @@ export class Updater {
       if (!parsed.ok) {
         this.d.log("warn", "manifest refused", { reason: parsed.reason });
         throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
+      }
+      if (this.d.includePrerelease === false) {
+        const isPrerelease = (this.d.isPrereleaseVersion ?? isPrereleaseVersionDefault)(parsed.manifest.version);
+        if (isPrerelease) {
+          this.d.log("info", "prerelease manifest skipped", { version: parsed.manifest.version });
+          this.error = null;
+          this.checkedAt = this.now();
+          return this.status();
+        }
       }
       const switched = this.latest?.version !== parsed.manifest.version;
       this.latest = parsed.manifest;
