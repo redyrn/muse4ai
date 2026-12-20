@@ -52,6 +52,16 @@ export interface OAuthTokenRow {
   replacedAt: number | null;
 }
 
+export interface OperatorPairingRow {
+  id: string; userCodeSha256: string; deviceCodeSha256: string | null;
+  deviceName: string | null; platform: string | null; appVersion: string | null;
+  status: string; attempts: number; createdAt: number; expiresAt: number;
+  claimedAt: number | null; decidedAt: number | null; deviceId: string | null;
+}
+export interface OperatorDeviceRow {
+  id: string; clientId: string; name: string; platform: string; appVersion: string;
+  scope: string; createdAt: number; lastSeenAt: number | null; revokedAt: number | null;
+}
 export interface OAuthConsentRow {
   id: string;
   clientId: string;
@@ -106,6 +116,8 @@ const mapToken = (r: Row): OAuthTokenRow => ({
   replacedAt: N(r.replaced_at),
 });
 
+const mapPairing=(r:Row):OperatorPairingRow=>({id:S(r.id),userCodeSha256:S(r.user_code_sha256),deviceCodeSha256:r.device_code_sha256==null?null:S(r.device_code_sha256),deviceName:r.device_name==null?null:S(r.device_name),platform:r.platform==null?null:S(r.platform),appVersion:r.app_version==null?null:S(r.app_version),status:S(r.status),attempts:Number(r.attempts??0),createdAt:Number(r.created_at),expiresAt:Number(r.expires_at),claimedAt:N(r.claimed_at),decidedAt:N(r.decided_at),deviceId:r.device_id==null?null:S(r.device_id)});
+const mapDevice=(r:Row):OperatorDeviceRow=>({id:S(r.id),clientId:S(r.client_id),name:S(r.name),platform:S(r.platform),appVersion:S(r.app_version),scope:S(r.scope,"operator"),createdAt:Number(r.created_at),lastSeenAt:N(r.last_seen_at),revokedAt:N(r.revoked_at)});
 const mapConsent = (r: Row): OAuthConsentRow => ({
   id: S(r.id),
   clientId: S(r.client_id),
@@ -151,7 +163,7 @@ export class OAuthStore {
   staleClient(now: number, before: number): OAuthClientRow | null {
     const r = this.db
       .prepare(
-        `SELECT * FROM oauth_clients c WHERE c.revoked_at IS NULL AND c.created_at < ?
+        `SELECT * FROM oauth_clients c WHERE c.revoked_at IS NULL AND c.created_at < ? AND NOT EXISTS (SELECT 1 FROM operator_devices d WHERE d.client_id=c.id)
            AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id=c.id AND t.revoked_at IS NULL AND t.expires_at > ?)
            AND NOT EXISTS (SELECT 1 FROM oauth_consents k WHERE k.client_id=c.id AND k.decided_at IS NULL AND k.expires_at > ?)
            AND NOT EXISTS (SELECT 1 FROM oauth_codes d WHERE d.client_id=c.id AND d.used_at IS NULL AND d.expires_at > ?)
@@ -263,12 +275,54 @@ export class OAuthStore {
     return Number(this.db.prepare("UPDATE oauth_consents SET decided_at=?, decision=? WHERE id=? AND decided_at IS NULL").run(now, decision, id).changes) > 0;
   }
 
+  // ---------------------------------------------------------------- Server Login operator devices
+  insertPairing(c:{id:string;userCodeSha256:string;now:number;expiresAt:number}):OperatorPairingRow{
+    this.db.prepare("UPDATE operator_pairings SET status='denied',decided_at=? WHERE status IN ('pending_claim','pending_approval')").run(c.now);
+    this.db.prepare("INSERT INTO operator_pairings(id,user_code_sha256,status,created_at,expires_at) VALUES(?,?,'pending_claim',?,?)").run(c.id,c.userCodeSha256,c.now,c.expiresAt);
+    return this.getPairing(c.id)!;
+  }
+  getPairing(id:string):OperatorPairingRow|null{const r=this.db.prepare("SELECT * FROM operator_pairings WHERE id=?").get(id) as Row|undefined;return r?mapPairing(r):null;}
+  pairingByUserCode(hash:string):OperatorPairingRow|null{const r=this.db.prepare("SELECT * FROM operator_pairings WHERE user_code_sha256=?").get(hash) as Row|undefined;return r?mapPairing(r):null;}
+  pairingByDeviceCode(hash:string):OperatorPairingRow|null{const r=this.db.prepare("SELECT * FROM operator_pairings WHERE device_code_sha256=?").get(hash) as Row|undefined;return r?mapPairing(r):null;}
+  activePairing(now:number):OperatorPairingRow|null{const r=this.db.prepare("SELECT * FROM operator_pairings WHERE status='pending_claim' AND expires_at>? ORDER BY created_at DESC LIMIT 1").get(now) as Row|undefined;return r?mapPairing(r):null;}
+  listPairings(now:number):OperatorPairingRow[]{return (this.db.prepare("SELECT * FROM operator_pairings WHERE status IN ('pending_claim','pending_approval') AND expires_at>? ORDER BY created_at DESC").all(now) as Row[]).map(mapPairing);}
+  bumpPairingAttempts(id:string):number{this.db.prepare("UPDATE operator_pairings SET attempts=attempts+1 WHERE id=?").run(id);return this.getPairing(id)?.attempts??999;}
+  claimPairing(id:string,c:{deviceCodeSha256:string;deviceName:string;platform:string;appVersion:string;now:number}):boolean{
+    return Number(this.db.prepare("UPDATE operator_pairings SET device_code_sha256=?,device_name=?,platform=?,app_version=?,status='pending_approval',claimed_at=? WHERE id=? AND status='pending_claim' AND expires_at>?").run(c.deviceCodeSha256,c.deviceName,c.platform,c.appVersion,c.now,id,c.now).changes)>0;
+  }
+  decidePairing(id:string,status:string,now:number,deviceId:string|null=null):boolean{
+    const from = status === "consumed" ? "'approved'" : status === "approved" ? "'pending_approval'" : "'pending_claim','pending_approval'";
+    return Number(this.db.prepare(`UPDATE operator_pairings SET status=?,decided_at=?,device_id=COALESCE(?,device_id) WHERE id=? AND status IN (${from})`).run(status,now,deviceId,id).changes)>0;
+  }
+  approvePairingAtomic(pairingId:string,client:{id:string;name:string;now:number},device:{id:string;clientId:string;name:string;platform:string;appVersion:string;now:number}):boolean{
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const row=this.getPairing(pairingId);
+      if(!row||row.status!=="pending_approval"||row.expiresAt<=client.now){this.db.exec("ROLLBACK");return false;}
+      this.insertClient({id:client.id,name:client.name,redirectUris:[],scope:["operator"],grantTypes:["refresh_token"],now:client.now});
+      this.insertDevice(device);
+      const ok=this.decidePairing(pairingId,"approved",client.now,device.id);
+      if(!ok){this.db.exec("ROLLBACK");return false;}
+      this.db.exec("COMMIT");return true;
+    }catch(e){try{this.db.exec("ROLLBACK");}catch{} throw e;}
+  }
+  insertDevice(d:{id:string;clientId:string;name:string;platform:string;appVersion:string;now:number}):OperatorDeviceRow{
+    this.db.prepare("INSERT INTO operator_devices(id,client_id,name,platform,app_version,scope,created_at,last_seen_at) VALUES(?,?,?,?,?,'operator',?,?)").run(d.id,d.clientId,d.name,d.platform,d.appVersion,d.now,d.now);
+    return this.getDevice(d.id)!;
+  }
+  getDevice(id:string):OperatorDeviceRow|null{const r=this.db.prepare("SELECT * FROM operator_devices WHERE id=?").get(id) as Row|undefined;return r?mapDevice(r):null;}
+  deviceByClient(clientId:string):OperatorDeviceRow|null{const r=this.db.prepare("SELECT * FROM operator_devices WHERE client_id=?").get(clientId) as Row|undefined;return r?mapDevice(r):null;}
+  listDevices():OperatorDeviceRow[]{return (this.db.prepare("SELECT * FROM operator_devices ORDER BY created_at DESC").all() as Row[]).map(mapDevice);}
+  touchDevice(id:string,now:number):void{this.db.prepare("UPDATE operator_devices SET last_seen_at=? WHERE id=?").run(now,id);}
+  revokeDevice(id:string,now:number):boolean{return Number(this.db.prepare("UPDATE operator_devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL").run(now,id).changes)>0;}
+
   // ---------------------------------------------------------------- housekeeping
   /** Codes live minutes; expired approvals and stale tokens are dropped so the store does not grow forever. */
   prune(now: number): number {
     let n = Number(this.db.prepare("DELETE FROM oauth_codes WHERE expires_at < ?").run(now).changes);
     n += Number(this.db.prepare("DELETE FROM oauth_consents WHERE decided_at IS NOT NULL OR expires_at < ?").run(now).changes);
     n += Number(this.db.prepare("DELETE FROM oauth_tokens WHERE expires_at < ?").run(now).changes);
+    n += Number(this.db.prepare("DELETE FROM operator_pairings WHERE (status != 'approved' AND expires_at < ?) OR (status = 'approved' AND COALESCE(decided_at, expires_at) + 300000 < ?)").run(now, now).changes);
     return n;
   }
 }

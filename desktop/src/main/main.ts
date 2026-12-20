@@ -592,7 +592,7 @@ async function boot(): Promise<void> {
     apiInfo: () => api.diagnostics(),
   });
 
-  // ---------- agent API (spec §4.8): off by default, same coordinator/services as the UI
+  // ---------- agent API / Server Login: private-network default on a fresh store, same coordinator/services as the UI
   const api = new ApiController({
     repo,
     coord,

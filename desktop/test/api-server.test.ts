@@ -51,23 +51,37 @@ async function withMedia(): Promise<void> {
   h = makeHarness({ cfg: () => ({ media: fixtureMedia, generateDelayMs: 0, submitDelayMs: 0 }) });
 }
 
-describe("off by default, local only (R23)", () => {
-  it("AC-API-01: a fresh install listens on no API port", async () => {
+describe("Server Login default and local mode", () => {
+  it("a fresh install defaults Server Login on, private-network only, tunnel/domain off", async () => {
     h = makeHarness();
+    expect(h.coord.settings()).toMatchObject({ apiEnabled: true, apiAccess: "lan", apiDomainEnabled: false });
+    rig = await makeApi(h, { keys: false });
+    const st = rig.api.status();
+    expect(st).toMatchObject({ enabled: true, access: "lan", listening: true });
+    expect(["::", "0.0.0.0"]).toContain(st.listeningHost);
+    expect(st.tunnel.state).toBe("off");
+    expect(st.domain.enabled).toBe(false);
+    expect(await connectable(rig.port)).toBe(true);
+  });
+
+  it("saved off/local settings are not forced on upgrade", async () => {
+    h = makeHarness();
+    h.coord.setSetting("apiEnabled", false);
+    h.coord.setSetting("apiAccess", "local");
     rig = await makeApi(h, { enabled: false, keys: false });
+    expect(h.coord.settings()).toMatchObject({ apiEnabled: false, apiAccess: "local" });
     expect(rig.api.status().listening).toBe(false);
     expect(await connectable(rig.port)).toBe(false);
   });
 
   it("AC-API-02: enabled in 'this machine' mode → bound to 127.0.0.1 only", async () => {
     h = makeHarness();
-    rig = await makeApi(h);
+    rig = await makeApi(h, { access: "local" });
     const st = rig.api.status();
     expect(st.listening).toBe(true);
+    expect(st.listeningHost).toBe("127.0.0.1");
     expect(st.localUrl).toBe(`http://127.0.0.1:${rig.port}`);
     expect(await connectable(rig.port)).toBe(true);
-    const lan = nonLoopbackIPv4();
-    if (lan) expect(await connectable(rig.port, lan)).toBe(false);
   });
 
   it("turning the API off closes the port at once and keeps it closed", async () => {
@@ -512,7 +526,7 @@ describe("persistence and upgrade", () => {
     await h.coord.stop();
     h.close();
     h = makeHarness({ dir });
-    expect(h.coord.settings()).toMatchObject({ apiEnabled: true, apiPort: port, apiAccess: "local" });
+    expect(h.coord.settings()).toMatchObject({ apiEnabled: true, apiPort: port, apiAccess: "lan" });
     rig = await makeApi(h, { keys: false });
     expect(rig.port).not.toBe(port); // makeApi picks a new free port; restore the saved one
     await rig.api.setPort(port);

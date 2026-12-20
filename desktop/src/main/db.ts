@@ -6,7 +6,7 @@ import path from "node:path";
 export type SqliteModule = typeof import("node:sqlite");
 export type Database = import("node:sqlite").DatabaseSync;
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 /** WAL + synchronous=NORMAL: a committed write survives the app process being killed (AC-JOB-04). */
 export const CONNECTION_PRAGMAS = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;";
@@ -257,6 +257,22 @@ ALTER TABLE employee_tasks ADD COLUMN autonomous INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE employee_tasks ADD COLUMN auto_reply_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE employee_task_turns ADD COLUMN origin TEXT NOT NULL DEFAULT 'user';
 `,
+  // Server Login / Android Operator: pairing codes and device codes are SHA-256 digests only;
+  // a paired device is an OAuth client with the operator scope, so refresh rotation/revocation
+  // reuse the existing token-family machinery.
+  10: `
+CREATE TABLE IF NOT EXISTS operator_pairings(
+  id TEXT PRIMARY KEY, user_code_sha256 TEXT NOT NULL UNIQUE, device_code_sha256 TEXT UNIQUE,
+  device_name TEXT, platform TEXT, app_version TEXT, status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  claimed_at INTEGER, decided_at INTEGER, device_id TEXT);
+CREATE INDEX IF NOT EXISTS operator_pairings_status ON operator_pairings(status, expires_at);
+CREATE TABLE IF NOT EXISTS operator_devices(
+  id TEXT PRIMARY KEY, client_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platform TEXT NOT NULL,
+  app_version TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'operator', created_at INTEGER NOT NULL,
+  last_seen_at INTEGER, revoked_at INTEGER);
+CREATE INDEX IF NOT EXISTS operator_devices_client ON operator_devices(client_id);
+`,
 };
 
 export interface OpenResult {
@@ -344,6 +360,14 @@ export function openDatabase(
       if (!sql) throw new Error(`Thiếu bước nâng dữ liệu v${v}`);
       db.exec("BEGIN IMMEDIATE");
       db.exec(sql);
+      if (v === 10 && current > 0) {
+        // Server Login is on/LAN only for a genuinely fresh store. A pre-v10 store that never
+        // saved these rows was relying on the old off/local defaults, so persist those legacy
+        // values instead of silently widening its network surface during upgrade.
+        db.exec(`INSERT OR IGNORE INTO settings(key, value) VALUES
+          ('apiEnabled', 'false'),
+          ('apiAccess', '"local"')`);
+      }
       db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(v));
       db.exec("COMMIT");
     }

@@ -79,14 +79,18 @@ const page = (locale: Locale, title: string, body: string, head = ""): string =>
 const shell = (locale: Locale, title: string, inner: string, head = ""): string =>
   page(locale, title, `${inner}<div class="foot"><span class="mark">Muse4AI</span> · ${esc(tl(locale, "Made by {name}", { name: "Andrew Babo" }))}</div>`, head);
 
-function consentHtml(locale: Locale, v: ConsentView, error: string | null, staffTicked = false): string {
+function consentHtml(locale: Locale, v: ConsentView, error: string | null, staffTicked = false, operatorTicked = false): string {
   const title = tl(locale, "Kết nối {client} với Muse4AI", { client: v.clientName });
   // Build 4.0 AC-API-04 — the permission that reaches the employees is never part of the plain list: the user grants
   // it with its own box (not ticked to begin with), so approving in a hurry gives the app everything else but that.
   const scopes = v.scopes
-    .filter((sc) => sc !== "staff")
+    .filter((sc) => sc !== "staff" && sc !== "operator")
     .map((sc: OAuthScope) => `<li>${esc(tl(locale, SCOPE_LABEL[sc]))}</li>`)
     .join("");
+  const operator = v.scopes.includes("operator") && !v.scopes.includes("staff")
+    ? `<label class="grant"><input type="checkbox" id="grant_operator" name="grant_operator" value="1"${operatorTicked ? " checked" : ""}>
+    <span><b>${esc(tl(locale, SCOPE_LABEL.operator))}</b><small>${esc(tl(locale, "Chỉ tích cho thiết bị điều hành của chính bạn. Không tích thì ứng dụng vẫn kết nối được, với các quyền còn lại."))}</small></span></label>`
+    : "";
   const staff = v.scopes.includes("staff")
     ? `<label class="grant"><input type="checkbox" id="grant_staff" name="grant_staff" value="1"${staffTicked ? " checked" : ""}>
     <span><b>${esc(tl(locale, SCOPE_LABEL.staff))}</b><small>${esc(tl(locale, "Chỉ tích khi bạn tin ứng dụng này như chính mình. Không tích thì ứng dụng vẫn kết nối được, với các quyền còn lại."))}</small></span></label>`
@@ -101,6 +105,7 @@ function consentHtml(locale: Locale, v: ConsentView, error: string | null, staff
 ${error ? `<div class="warn">${esc(error)}</div>` : ""}
 <form method="post" action="/oauth/authorize">
   <input type="hidden" name="authorization_id" value="${esc(v.id)}">
+  ${operator}
   ${staff}
   <div class="code">
     <label for="pairing">${esc(tl(locale, "Mã xác nhận"))}</label>
@@ -152,6 +157,8 @@ const OAUTH_PATHS = new Set([
   "/oauth/authorize",
   "/oauth/token",
   "/oauth/revoke",
+  "/oauth/device/claim",
+  "/oauth/device/token",
 ]);
 export function isOAuthPath(pathname: string): boolean {
   return OAUTH_PATHS.has(pathname);
@@ -199,7 +206,7 @@ export class OAuthHttp {
         // read before deciding: an answered request is no longer in the waiting list
         const asked = this.d.svc.pending().find((c) => c.id === id) ?? null;
         try {
-          const out = this.d.svc.decide(id, decision, form.pairing ?? null, locale, { staff: form.grant_staff === "1" });
+          const out = this.d.svc.decide(id, decision, form.pairing ?? null, locale, { staff: form.grant_staff === "1", operator: form.grant_operator === "1" });
           if (out.decision === "deny")
             return this.html(res, 200, messageHtml(locale, tl(locale, "Đã hủy kết nối"), tl(locale, "Không có quyền nào được cấp. Bạn có thể thử lại bất cứ lúc nào.")));
           return this.html(res, 200, returnHtml(locale, asked?.clientName ?? tl(locale, "ứng dụng"), out.redirect), HEADERS);
@@ -209,7 +216,7 @@ export class OAuthHttp {
             if (e.retryable) {
               const waiting = this.d.svc.pending().find((c) => c.id === id);
               if (waiting)
-                return this.html(res, 400, consentHtml(locale, waiting, tl(locale, "Mã chưa đúng — hãy xem lại cửa sổ Muse4AI rồi nhập lại."), form.grant_staff === "1"));
+                return this.html(res, 400, consentHtml(locale, waiting, tl(locale, "Mã chưa đúng — hãy xem lại cửa sổ Muse4AI rồi nhập lại."), form.grant_staff === "1", form.grant_operator === "1"));
             }
             return this.html(
               res,
@@ -219,6 +226,13 @@ export class OAuthHttp {
           }
           throw e;
         }
+      }
+      if (method === "POST" && (path === "/oauth/device/claim" || path === "/oauth/device/token")) {
+        const buf = await readBody(req, res, OAUTH_BODY_MAX);
+        let body: unknown = {};
+        try { body = buf.length ? JSON.parse(buf.toString("utf8")) : {}; } catch { throw new OAuthError(400, "invalid_request", "Thân yêu cầu phải là JSON"); }
+        if (path === "/oauth/device/claim") return this.json(res, 200, this.d.svc.claimOperatorDevice(body));
+        return this.json(res, 200, this.d.svc.operatorDeviceToken(body, base));
       }
       if (method === "POST" && (path === "/oauth/token" || path === "/oauth/revoke")) {
         const buf = await readBody(req, res, OAUTH_BODY_MAX);

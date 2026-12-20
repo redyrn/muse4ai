@@ -36,7 +36,7 @@ import {
   type TaskState,
 } from "../../shared/employee";
 import { tl, type Locale } from "../../shared/i18n";
-import type { Account, ApiScope, Asset } from "../../shared/types";
+import type { Account, ApiScope, Asset, Proxy } from "../../shared/types";
 import { CommandError } from "../commandError";
 import type { EmployeeService, FileView } from "../employee/service";
 import type { Giver, TaskDetail, TaskFileView, TaskService, Viewer } from "../employee/tasks";
@@ -55,6 +55,8 @@ export interface StaffApiDeps {
   employees: EmployeeService;
   tasks: TaskService;
   accounts: () => Account[];
+  proxies?: () => Proxy[];
+  serverInfo?: () => { id: string; name: string; version: string; startedAt: number };
   /** A file Muse returned, by id. */
   asset: (id: string) => Asset | null;
   now: () => number;
@@ -164,8 +166,12 @@ export class StaffApi {
   private isStaff(ctx: KeyCtx): boolean {
     return scopeAllows(ctx.scope, "staff");
   }
+  private isOperator(ctx: KeyCtx): boolean {
+    return scopeAllows(ctx.scope, "operator");
+  }
   private viewer(ctx: KeyCtx): Viewer {
-    return { keyId: ctx.id, staff: this.isStaff(ctx) };
+    // Viewer.staff is the task-visibility flag in TaskService: operator and staff see every task.
+    return { keyId: ctx.id, staff: this.isOperator(ctx) };
   }
   private giver(ctx: KeyCtx): Giver {
     return { id: ctx.id, label: ctx.name };
@@ -196,10 +202,12 @@ export class StaffApi {
   }
 
   // ------------------------------------------------------------------ views
-  private employeeItem(v: EmployeeView, staff: boolean, locale: Locale, full = false, viewer: Viewer | null = null) {
+  private employeeItem(v: EmployeeView, level: boolean | "operator", locale: Locale, full = false, viewer: Viewer | null = null) {
     // AC-TSK-11 — “what it is doing now” names a task, so a key without the staff permission is told only about a task
     // it gave itself. The two counts stay for everyone: they say how busy the employee is, not what with.
-    const current = staff ? v.currentTask : viewer ? this.d.tasks.currentFor(v.id, viewer) : null;
+    const staff = level === true;
+    const operator = staff || level === "operator";
+    const current = operator ? v.currentTask : viewer ? this.d.tasks.currentFor(v.id, viewer) : null;
     const base = {
       id: v.id,
       handle: v.handle,
@@ -208,7 +216,7 @@ export class StaffApi {
       avatar: v.avatar,
       status: v.status,
       label: tl(locale, EMPLOYEE_STATUS_LABEL[v.status]),
-      // AC-API-03 — without the staff permission a caller learns only that there is an account, never which.
+      // Below operator a caller learns only that there is an account, never which.
       has_account: v.accountId !== null,
       open_tasks: v.openTasks,
       running_tasks: v.runningTasks,
@@ -218,7 +226,8 @@ export class StaffApi {
       updated_at: iso(v.updatedAt),
       version: v.rev,
     };
-    if (!staff) return base;
+    if (!operator) return base;
+    if (!staff) return { ...base, account: v.accountAlias, account_trouble: v.accountTrouble };
     const out = {
       ...base,
       account: v.accountAlias,
@@ -299,12 +308,12 @@ export class StaffApi {
       ended_at: iso(t.endedAt),
       version: t.rev,
     };
-    if (this.isStaff(ctx)) out.account = this.alias(t.accountId);
+    if (this.isOperator(ctx)) out.account = this.alias(t.accountId);
     return out;
   }
 
   private taskFull(d: TaskDetail, ctx: KeyCtx, base: string, locale: Locale): ApiTask {
-    const staff = this.isStaff(ctx);
+    const staff = this.isOperator(ctx);
     const turns = d.turns.map((turn) => {
       const row: NonNullable<ApiTask["turns"]>[number] = {
         no: turn.no,
@@ -340,16 +349,16 @@ export class StaffApi {
   // ------------------------------------------------------------------ employees: read (scope read)
   listEmployees(ctx: KeyCtx) {
     this.need(ctx, "read");
-    const staff = this.isStaff(ctx);
+    const level = this.isStaff(ctx) ? true : this.isOperator(ctx) ? "operator" as const : false;
     const locale = apiLocale();
     const viewer = this.viewer(ctx);
-    return { employees: this.d.employees.list().map((v) => this.employeeItem(v, staff, locale, false, viewer)) };
+    return { employees: this.d.employees.list().map((v) => this.employeeItem(v, level, locale, false, viewer)) };
   }
 
   getEmployee(ctx: KeyCtx, ref: unknown) {
     this.need(ctx, "read");
     const id = this.employeeId(ref);
-    return { employee: this.run(() => this.employeeItem(this.d.employees.get(id), this.isStaff(ctx), apiLocale(), true, this.viewer(ctx))) };
+    return { employee: this.run(() => this.employeeItem(this.d.employees.get(id), this.isStaff(ctx) ? true : this.isOperator(ctx) ? "operator" : false, apiLocale(), true, this.viewer(ctx))) };
   }
 
   // ------------------------------------------------------------------ tasks
@@ -438,12 +447,56 @@ export class StaffApi {
     return { tasks: page.map((t) => this.taskItem(t, ctx, locale)), next_before: rows.length > limit && page.length ? taskCode(page[page.length - 1].seq) : null };
   }
 
+
+  // ------------------------------------------------------------------ Server Login status (sanitized)
+  serverStatus(ctx: KeyCtx) {
+    this.need(ctx, "operator");
+    const employees = this.d.employees.list();
+    const info = this.d.serverInfo?.() ?? { id: "muse4ai", name: "Muse4AI", version: "unknown", startedAt: this.d.now() };
+    const attention = employees
+      .filter((e) => (e.status !== "idle" && e.status !== "working") || e.accountTrouble)
+      .map((e) => ({ employee: e.handle, state: e.status, reason: e.accountTrouble ?? e.status }));
+    return {
+      server_id: info.id,
+      name: info.name,
+      version: info.version,
+      started_at: iso(info.startedAt),
+      employee_count: employees.length,
+      open_tasks: employees.reduce((n, e) => n + e.openTasks, 0),
+      running_tasks: employees.reduce((n, e) => n + e.runningTasks, 0),
+      attention,
+    };
+  }
+
+  accountsStatus(ctx: KeyCtx) {
+    this.need(ctx, "operator");
+    const proxies = new Map((this.d.proxies?.() ?? []).map((p) => [p.id, p]));
+    const employees = new Map(this.d.employees.list().filter((e) => e.accountId).map((e) => [e.accountId!, e]));
+    return {
+      accounts: this.d.accounts().filter((a) => employees.has(a.id)).map((a) => {
+        const e = employees.get(a.id)!;
+        const proxy = a.proxyId ? proxies.get(a.proxyId) ?? null : null;
+        const verified = Math.max(a.quota?.checkedAt ?? 0, a.quota?.readAt ?? 0, a.lastActiveAt ?? 0);
+        return {
+          employee: { id: e.id, handle: e.handle, name: e.name, status: e.status },
+          account_alias: a.alias,
+          state: a.state,
+          proof_level: a.state === "ready" || a.state === "busy" ? "ready_reported" : verified ? "last_known" : "unverified",
+          last_verified_at: iso(verified || null),
+          proxy: proxy ? { label: proxy.label, health: proxy.health, exit_ip_masked: proxy.exitIpMasked, checked_at: iso(proxy.lastTestedAt) } : null,
+          quota: a.quota ? { used_percent: a.quota.usedPercent ?? null, remaining_label: a.quota.additional?.remainingLabel ?? null, read_at: iso(a.quota.readAt || null) } : null,
+          attention: a.state === "ready" || a.state === "busy" ? null : a.state,
+        };
+      }),
+    };
+  }
+
   // ------------------------------------------------------------------ files Muse returned (AC-TSK-03, 11)
   /** May this caller read the asset as a file of a task it can see? Its own jobs' outputs are checked elsewhere. */
   taskFileVisible(assetId: string, who: { id: string; scope: ApiScope }): boolean {
     const a = this.d.asset(assetId);
     if (!a?.jobId) return false;
-    return this.d.tasks.taskOfJob(a.jobId, { keyId: who.id, staff: scopeAllows(who.scope, "staff") }) !== null;
+    return this.d.tasks.taskOfJob(a.jobId, { keyId: who.id, staff: scopeAllows(who.scope, "operator") }) !== null;
   }
 
   // ------------------------------------------------------------------ employees: managing (scope staff)

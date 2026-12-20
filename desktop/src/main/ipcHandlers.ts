@@ -519,6 +519,14 @@ export class IpcDispatcher {
         return this.mustApi().revokeClient(String(a.id));
       case "api.dismissConsent":
         return this.mustApi().dismissConsent(String(a.id));
+      case "api.createOperatorPairing":
+        return this.mustApi().createOperatorPairing();
+      case "api.approveOperatorPairing":
+        return this.mustApi().approveOperatorPairing(String(a.id));
+      case "api.denyOperatorPairing":
+        return this.mustApi().denyOperatorPairing(String(a.id));
+      case "api.revokeOperatorDevice":
+        return this.mustApi().revokeOperatorDevice(String(a.id));
       case "api.requestLog":
         return this.mustApi().requestLog(a.limit === undefined ? 50 : Number(a.limit));
       // ---------- Build 3.3 updates (AC-UPD, AC-RBK)

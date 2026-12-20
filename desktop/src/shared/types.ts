@@ -402,7 +402,7 @@ export type ApiAccess = "local" | "lan" | "cloudflare_quick" | "cloudflare_named
 /** R34 — who terminates HTTPS for the domain: Caddy run by the app, or a proxy the user already runs. */
 export type ApiDomainProxy = "managed" | "external";
 /** read ⊂ generate ⊂ staff (Build 4.0: manage employees). */
-export type ApiScope = "generate" | "read" | "staff";
+export type ApiScope = "generate" | "read" | "operator" | "staff";
 
 export interface Settings {
   onboardingStep: number; // 0..4, 4 = done
@@ -416,7 +416,7 @@ export interface Settings {
   displayMode: DisplayMode | "auto";
   lastRoute: string;
   closeToTrayExplained: boolean;
-  /** R23 — API off by default; these three persist across restarts. */
+  /** Server Login is on by default on a private network; saved choices persist across restarts and are never forced on upgrade. */
   apiEnabled: boolean;
   apiPort: number;
   apiAccess: ApiAccess;
@@ -521,11 +521,34 @@ export interface AgentUrl {
   internet: boolean;
 }
 
+export interface OperatorPairingView {
+  id: string;
+  status: "pending_claim" | "pending_approval";
+  deviceName: string | null;
+  platform: string | null;
+  appVersion: string | null;
+  expiresAt: number;
+  attemptsLeft: number;
+}
+export interface OperatorDeviceView {
+  id: string;
+  name: string;
+  platform: string;
+  appVersion: string;
+  scope: "operator";
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+}
+export interface OperatorState { pairings: OperatorPairingView[]; devices: OperatorDeviceView[]; }
+
 export interface ApiStatus {
   enabled: boolean;
   port: number;
   access: ApiAccess;
   listening: boolean;
+  /** Actual socket bind host (127.0.0.1 for local-only, ::/0.0.0.0 for private-network Server Login); null when not listening. */
+  listeningHost: string | null;
   localUrl: string | null;
   lanUrls: string[];
   error: string | null;
@@ -538,6 +561,7 @@ export interface ApiStatus {
   keys: ApiKeyView[];
   /** Apps connected through OAuth and approvals waiting for the user's code (R131–R141). */
   oauth: OAuthState;
+  operator: OperatorState;
 }
 
 /** One connection request waiting for the six-digit code in the app window. */

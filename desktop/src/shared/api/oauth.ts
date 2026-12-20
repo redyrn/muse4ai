@@ -14,9 +14,12 @@ export const OAUTH_CLIENT_MAX = 50; // registered apps (dynamic registration is 
 export const OAUTH_CLIENT_IDLE_S = 600; // a registration this old that holds no approval and waits for none may make room for a new one
 export const OAUTH_CLIENT_NAME_MAX = 60;
 export const OAUTH_REFRESH_GRACE_S = 60; // a rotated refresh token still works this long (a client that retried)
+export const DEVICE_PAIRING_TTL_S = 300; // a Server Login user code lives five minutes
+export const DEVICE_PAIRING_TRIES_MAX = 5; // wrong user codes before that pairing dies
+export const DEVICE_POLL_INTERVAL_S = 2;
 
 /** Scopes this app understands. Unknown scopes a client asks for are shown but grant nothing. */
-export const OAUTH_SCOPES = ["read", "generate", "staff"] as const;
+export const OAUTH_SCOPES = ["read", "generate", "operator", "staff"] as const;
 export type OAuthScope = (typeof OAUTH_SCOPES)[number];
 
 /** What an approved connection may do, in the words a consent screen shows (Vietnamese source; the catalog carries English). */
@@ -24,6 +27,7 @@ export const SCOPE_LABEL: Record<OAuthScope, string> = {
   read: "Xem thư viện, hàng chờ và trạng thái tài khoản",
   generate: "Tạo ảnh, video, trả lời, kéo dài video và bỏ kết quả của chính nó vào Thùng rác",
   // Build 4.0 AC-API-04 — said in plain words: this one reaches the employees' memory and their accounts.
+  operator: "Điều hành nhân viên: xem và giao mọi việc, tải kết quả",
   staff: "Quản lý nhân viên: đọc và sửa bộ nhớ, đổi tài khoản",
 };
 
@@ -143,8 +147,8 @@ export function unknownScopes(raw: string | null | undefined): string[] {
     .filter((s) => s && !OAUTH_SCOPES.includes(s as OAuthScope));
 }
 
-/** The API scope a connection gets: read ⊂ generate ⊂ staff, like an API key. */
-export function apiScopeOf(scopes: readonly string[]): "read" | "generate" | "staff" {
+/** The API scope a connection gets: read ⊂ generate ⊂ operator ⊂ staff, like an API key. */
+export function apiScopeOf(scopes: readonly string[]): "read" | "generate" | "operator" | "staff" {
   return widestScope(scopes);
 }
 
@@ -210,6 +214,8 @@ export interface AuthorizationServerMetadata {
   token_endpoint_auth_methods_supported: string[];
   token_endpoint_auth_signing_alg_values_supported: string[];
   revocation_endpoint: string;
+  device_authorization_endpoint: string;
+  device_token_endpoint: string;
   service_documentation: string;
 }
 
@@ -228,6 +234,8 @@ export function authorizationServerMetadata(base: string): AuthorizationServerMe
     token_endpoint_auth_methods_supported: ["none"],
     token_endpoint_auth_signing_alg_values_supported: [],
     revocation_endpoint: `${base}/oauth/revoke`,
+    device_authorization_endpoint: `${base}/oauth/device/claim`,
+    device_token_endpoint: `${base}/oauth/device/token`,
     service_documentation: `${base}/docs/mcp-tools`,
   };
 }

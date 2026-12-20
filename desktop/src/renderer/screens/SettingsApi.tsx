@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_KEY_MAX_ACTIVE, API_KEY_NAME_MAX } from "@shared/api/constants";
 import { formatDateTime, formatTime } from "@shared/format";
 import { API_SCOPE_LABEL, widestScope } from "@shared/api/scope";
-import type { ApiAccess, ApiKeyView, ApiRequestLog, ApiScope, ApiStatus, OAuthClient } from "@shared/types";
+import type { ApiAccess, ApiKeyView, ApiRequestLog, ApiScope, ApiStatus, OAuthClient, OperatorDeviceView } from "@shared/types";
 import { Confirm, Dialog } from "../components/Overlay";
 import { Button, Field, IconButton, Pill, Segmented, Spinner, Switch, TextInput } from "../components/ui";
 import { agentTemplates, pickAgentUrl } from "../lib/agentTemplates";
@@ -27,7 +27,8 @@ const SCOPE_LABEL = API_SCOPE_LABEL;
 const SCOPE_HINT: Record<ApiScope, string> = {
   generate: "Gửi lượt, huỷ lượt, xem, tải và bỏ vào Thùng rác kết quả của chính khoá này; giao việc cho nhân viên và xem việc mình giao.",
   read: "Chỉ xem tình trạng máy: số tài khoản sẵn sàng, kiểu tạo đang bật. Không gửi được lượt và không thấy lượt của khoá khác — hợp cho bảng theo dõi hoặc bước kiểm tra trước khi gửi.",
-  staff: "Mọi quyền của “Tạo và huỷ”, cộng thêm: tạo, sửa, xoá nhân viên; đọc và sửa bộ nhớ của họ; đổi tài khoản; xuất, nhập ZIP; xem việc của mọi khoá. Chỉ trao cho agent bạn tin như chính mình.",
+  operator: "Xem và giao mọi việc của nhân viên, trả lời, huỷ, chạy lại và tải kết quả; xem trạng thái tài khoản đã lọc. Không đọc bộ nhớ/tệp, không sửa nhân viên và không đổi tài khoản.",
+  staff: "Mọi quyền của “Điều hành nhân viên”, cộng thêm: tạo, sửa, xoá nhân viên; đọc và sửa bộ nhớ của họ; đổi tài khoản; xuất, nhập ZIP. Chỉ trao cho agent bạn tin như chính mình.",
 };
 
 function copy(text: string, what = t("Đã chép")) {
@@ -81,13 +82,14 @@ export function ApiSettings() {
     <>
       <EnableCard api={api} busy={busy} setBusy={setBusy} />
       {api.enabled && (
-        <Card title={t("Cho máy khác gọi tới")} sub={t("Mặc định chỉ chương trình trên chính máy này gọi được. Khoá API vẫn luôn bắt buộc.")}>
+        <Card title={t("Cho máy khác gọi tới")} sub={t("Mặc định Server Login bật trên mạng riêng (LAN/Tailscale). Đường hầm và tên miền công cộng vẫn tắt; ghép thiết bị và khoá API vẫn luôn bắt buộc.")}>
           <div className="max-w-full overflow-x-auto">
             <Segmented label={t("Cho máy khác gọi tới")} value={api.access} onChange={pickAccess} options={ACCESS_OPTIONS.map((o) => ({ ...o, label: t(o.label) }))} />
           </div>
           <AccessDetail api={api} />
         </Card>
       )}
+      {api.enabled && <OperatorCard api={api} />}
       {api.enabled && <DomainCard api={api} />}
       <KeysCard api={api} />
       {api.enabled && <AppsCard api={api} />}
@@ -392,7 +394,7 @@ function KeysCard({ api }: { api: ApiStatus }) {
                     <div className="truncate font-mono text-xs text-ink-3">{k.prefix}…</div>
                   </td>
                   <td className="py-2.5 pr-3">
-                    <Pill tone={k.scope === "staff" ? "attention" : k.scope === "generate" ? "accent" : "neutral"}>{t(SCOPE_LABEL[k.scope])}</Pill>
+                    <Pill tone={k.scope === "staff" ? "attention" : k.scope === "operator" ? "accent" : k.scope === "generate" ? "accent" : "neutral"}>{t(SCOPE_LABEL[k.scope])}</Pill>
                   </td>
                   <td className="py-2.5 pr-3 text-xs text-ink-2">{formatDateTime(k.createdAt)}</td>
                   <td className="py-2.5 pr-3 text-xs text-ink-2">{k.lastUsedAt ? formatDateTime(k.lastUsedAt) : t("Chưa dùng")}</td>
@@ -421,6 +423,74 @@ function KeysCard({ api }: { api: ApiStatus }) {
           setRevoke(null);
           if (k) void act("api.revokeKey", { id: k.id }, t("Đã thu hồi “{name}”", { name: k.name }));
         }}
+      />
+    </Card>
+  );
+}
+
+
+function OperatorCard({ api }: { api: ApiStatus }) {
+  const [pairing, setPairing] = useState<{ pairingId: string; userCode: string; expiresAt: number; addresses: string[] } | null>(null);
+  const [revoke, setRevoke] = useState<OperatorDeviceView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const addresses = pairing?.addresses.length ? pairing.addresses : api.lanUrls.length ? api.lanUrls : api.localUrl ? [api.localUrl] : [];
+  return (
+    <Card
+      title={t("Server Login · Thiết bị điều hành")}
+      sub={t("Ghép Android Operator bằng mã một lần. Phê duyệt chỉ làm được trong cửa sổ Windows này; thiết bị không nhận cookie hay mật khẩu Muse.")}
+      actions={
+        <Button variant="primary" size="sm" icon={<Plus className="size-4" />} loading={busy} onClick={async () => { setBusy(true); try { setPairing(await call("api.createOperatorPairing", {}, { quiet: true })); } finally { setBusy(false); } }}>
+          {t("Thêm thiết bị")}
+        </Button>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Pill tone={api.listening && api.access === "lan" ? "ok" : "attention"}>{api.listening && api.access === "lan" ? t("Đang bật trên mạng riêng") : t("Chưa sẵn sàng trên mạng riêng")}</Pill>
+        <span className="text-ink-2">{t("Quyền mặc định: Điều hành nhân viên")}</span>
+      </div>
+      {addresses.map((u) => <CodeLine key={u} text={u} label={t("Chép địa chỉ máy chủ")} />)}
+      {pairing && (
+        <div className="rounded-[12px] border border-accent/40 bg-accent/5 p-4">
+          <div className="text-sm text-ink-2">{t("Nhập mã này trong Android Operator (chỉ dùng một lần):")}</div>
+          <div className="mt-1 font-mono text-3xl font-semibold tracking-[0.25em] text-accent" data-selectable>{pairing.userCode}</div>
+          <div className="mt-1 text-xs text-ink-3">{t("Hết hạn lúc {time}", { time: formatTime(pairing.expiresAt) })}</div>
+        </div>
+      )}
+      {api.operator.pairings.filter((x) => x.status === "pending_approval").map((x) => (
+        <div key={x.id} className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-accent/40 bg-accent/5 p-3">
+          <div className="min-w-0">
+            <div className="truncate font-medium text-ink">{t("{device} đang xin ghép", { device: x.deviceName ?? t("Thiết bị Android") })}</div>
+            <div className="truncate text-xs text-ink-2">{[x.platform, x.appVersion].filter(Boolean).join(" · ")}</div>
+          </div>
+          <div className="flex gap-2">
+            <Button size="sm" variant="primary" onClick={() => void act("api.approveOperatorPairing", { id: x.id }, t("Đã phê duyệt thiết bị"))}>{t("Phê duyệt")}</Button>
+            <Button size="sm" variant="quiet" onClick={() => void act("api.denyOperatorPairing", { id: x.id }, t("Đã từ chối thiết bị"))}>{t("Từ chối")}</Button>
+          </div>
+        </div>
+      ))}
+      {api.operator.devices.filter((d) => !d.revokedAt).length === 0 ? (
+        <p className="text-sm text-ink-2">{t("Chưa có thiết bị điều hành nào.")}</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {api.operator.devices.filter((d) => !d.revokedAt).map((d) => (
+            <div key={d.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-2 last:border-0">
+              <div className="min-w-0">
+                <div className="truncate font-medium text-ink">{d.name}</div>
+                <div className="truncate text-xs text-ink-3">{[d.platform, d.appVersion, d.lastSeenAt ? formatDateTime(d.lastSeenAt) : t("Chưa thấy")].filter(Boolean).join(" · ")}</div>
+              </div>
+              <Button size="sm" variant="quiet" icon={<Trash2 className="size-4" />} onClick={() => setRevoke(d)}>{t("Thu hồi")}</Button>
+            </div>
+          ))}
+        </div>
+      )}
+      <Confirm
+        open={!!revoke}
+        danger
+        title={t("Thu hồi thiết bị “{name}”?", { name: revoke?.name ?? "" })}
+        body={t("Thiết bị mất quyền ngay ở lần gọi kế tiếp. Muốn dùng lại, hãy ghép lại từ đầu.")}
+        confirmLabel={t("Thu hồi")}
+        onCancel={() => setRevoke(null)}
+        onConfirm={() => { const d = revoke; setRevoke(null); if (d) void act("api.revokeOperatorDevice", { id: d.id }, t("Đã thu hồi “{name}”", { name: d.name })); }}
       />
     </Card>
   );
@@ -499,7 +569,7 @@ function AppsCard({ api }: { api: ApiStatus }) {
                   <div className="truncate font-mono text-xs text-ink-3">{c.id}</div>
                 </td>
                 <td className="py-2.5 pr-3">
-                  <Pill tone={widestScope(c.scope) === "staff" ? "attention" : widestScope(c.scope) === "generate" ? "accent" : "neutral"}>{t(SCOPE_LABEL[widestScope(c.scope)])}</Pill>
+                  <Pill tone={widestScope(c.scope) === "staff" ? "attention" : widestScope(c.scope) === "operator" ? "accent" : widestScope(c.scope) === "generate" ? "accent" : "neutral"}>{t(SCOPE_LABEL[widestScope(c.scope)])}</Pill>
                 </td>
                 <td className="py-2.5 pr-3 text-xs text-ink-2">{formatDateTime(c.createdAt)}</td>
                 <td className="py-2.5 pr-3 text-xs text-ink-2">{c.lastUsedAt ? formatDateTime(c.lastUsedAt) : t("Chưa dùng")}</td>
@@ -609,7 +679,7 @@ function CreateKeyDialog({ open, onClose, api }: { open: boolean; onClose: () =>
         </Field>
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium text-ink">{t("Quyền")}</span>
-          <Segmented label={t("Quyền của khoá")} value={scope} onChange={setScope} options={[{ value: "generate", label: t("Tạo và huỷ") }, { value: "read", label: t("Chỉ xem tình trạng") }, { value: "staff", label: t("Quản lý nhân viên") }]} />
+          <Segmented label={t("Quyền của khoá")} value={scope} onChange={setScope} options={[{ value: "generate", label: t("Tạo và huỷ") }, { value: "read", label: t("Chỉ xem tình trạng") }, { value: "operator", label: t("Điều hành nhân viên") }, { value: "staff", label: t("Quản lý nhân viên") }]} />
           <p className="text-sm text-ink-2">{t(SCOPE_HINT[scope])}</p>
         </div>
       </form>

@@ -25,6 +25,7 @@ const nullable = (type: string) => ({ type: [type, "null"] });
 const SCOPE = {
   read: "Scope: read.",
   generate: "Scope: generate.",
+  operator: "Scope: operator — a paired Server Login device, or a key “Điều hành nhân viên / Operate employees”.",
   staff: "Scope: staff — a key “Quản lý nhân viên / Manage employees”, or a connected app the user granted it to.",
 } as const;
 
@@ -59,8 +60,8 @@ export function staffSchemas(): Json {
         created_at: dateTime,
         updated_at: dateTime,
         version: { type: "integer" },
-        account: { ...nullable("string"), description: "staff only — alias of the account" },
-        account_trouble: { ...nullable("string"), description: "staff only" },
+        account: { ...nullable("string"), description: "operator/staff only — alias of the account" },
+        account_trouble: { ...nullable("string"), description: "operator/staff only" },
         suggested_account: { description: "staff only — a loose account that could take over", oneOf: [{ type: "null" }, obj({ alias: { type: "string" }, reason: { type: "string" } })] },
         swap_mode: { type: "string", enum: ["merge", "clean"], description: "staff only — merge keeps what the new account already holds; clean empties it first" },
         auto_swap: { type: "boolean", description: "staff only — take a loose account by itself when this one is lost" },
@@ -133,7 +134,7 @@ export function staffSchemas(): Json {
         started_at: dateTime,
         ended_at: dateTime,
         version: { type: "integer" },
-        account: { ...nullable("string"), description: "staff only" },
+        account: { ...nullable("string"), description: "operator/staff only" },
         prompt: { type: "string" },
         result: {
           description: "What the newest message got back; null while it waits or runs",
@@ -153,7 +154,7 @@ export function staffSchemas(): Json {
             ended_at: dateTime,
             answer: { oneOf: [{ type: "null" }, obj({ text: { type: "string" }, choices: { type: "array", items: obj({ options: { type: "array", items: { type: "string" } } }) }, truncated: { type: "boolean" } })] },
             files: { type: "array", items: refTo("TaskFile") },
-            account: { ...nullable("string"), description: "staff only" },
+            account: { ...nullable("string"), description: "operator/staff only" },
           }),
         },
         events: { type: "array", items: obj({ at: dateTime, kind: { type: "string" }, text: { type: "string" } }) },
@@ -200,6 +201,19 @@ export function staffSchemas(): Json {
         mode: { type: "string", enum: ["merge", "clean"], description: "Default: the employee's own swap_mode. merge (“Nạp thêm”) keeps what the account holds and adds the employee's files; clean (“Làm sạch rồi nạp”) empties the account's profile files first." },
       },
     },
+    ServerStatus: obj({
+      server_id: { type: "string" }, name: { type: "string" }, version: { type: "string" }, started_at: dateTime,
+      employee_count: { type: "integer" }, open_tasks: { type: "integer" }, running_tasks: { type: "integer" },
+      attention: { type: "array", items: obj({ employee: { type: "string" }, state: { type: "string" }, reason: { type: "string" } }) },
+    }),
+    AccountStatus: obj({
+      employee: obj({ id: { type: "string" }, handle: { type: "string" }, name: { type: "string" }, status: { type: "string" } }),
+      account_alias: { type: "string" }, state: { type: "string" }, proof_level: { type: "string", enum: ["ready_reported", "last_known", "unverified"], description: "ready_reported is the account state only, not proof from a completed task" },
+      last_verified_at: { ...dateTime, description: "Latest quota/activity check known to the server; not task-completion proof" },
+      proxy: { oneOf: [{ type: "null" }, obj({ label: { type: "string" }, health: { type: "string" }, exit_ip_masked: nullable("string"), checked_at: dateTime })] },
+      quota: { oneOf: [{ type: "null" }, obj({ used_percent: nullable("number"), remaining_label: nullable("string"), read_at: dateTime })] },
+      attention: nullable("string"),
+    }),
     StaffAccount: obj({
       id: { type: "string" },
       alias: { type: "string" },
@@ -222,7 +236,7 @@ export function staffPaths(errors: Errors): Json {
     "/v1/employees": {
       get: {
         summary: "List employees",
-        description: `${SCOPE.read} No file contents; account names only with the staff scope.`,
+        description: `${SCOPE.read} No file contents; account names only with the operator or staff scope.`,
         responses: { "200": ok("OK", obj({ employees: { type: "array", items: refTo("Employee") } })), ...errors(401, 403, 429) },
       },
       post: {
@@ -345,6 +359,12 @@ export function staffPaths(errors: Errors): Json {
         responses: { "200": ok("OK", obj({ accounts: { type: "array", items: refTo("StaffAccount") } })), ...errors(401, 403, 429) },
       },
     },
+    "/v1/server/status": {
+      get: { summary: "Server Login status: employees, open/running tasks and attention items (no secrets)", description: SCOPE.operator, responses: { "200": ok("OK", refTo("ServerStatus")), ...errors(401, 403, 429) } },
+    },
+    "/v1/accounts/status": {
+      get: { summary: "Sanitized account status for an operator device: proof level, proxy health and quota (no secrets)", description: SCOPE.operator, responses: { "200": ok("OK", obj({ accounts: { type: "array", items: refTo("AccountStatus") } })), ...errors(401, 403, 429) } },
+    },
     "/v1/tasks": {
       post: {
         summary: "Give an employee a task",
@@ -354,7 +374,7 @@ export function staffPaths(errors: Errors): Json {
         responses: { "201": ok("Created (Location: /v1/tasks/{code})", task), "200": ok("The task this key made before", task), ...errors(400, 401, 403, 404, 409, 413, 415, 429) },
       },
       get: {
-        summary: "List tasks (newest first) — this key's own; all with the staff scope",
+        summary: "List tasks (newest first) — this key's own; all with the operator or staff scope",
         description: SCOPE.read,
         parameters: [
           { name: "employee", in: "query", schema: { type: "string" } },

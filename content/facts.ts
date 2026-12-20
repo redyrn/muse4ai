@@ -73,7 +73,7 @@ export const FACTS = {
     sampleHandle: "scriptwriter",
     sampleTask: "V-0001",
     taskCodeExample: "V-0012",
-    scopes: ["read", "generate", "staff"],
+    scopes: ["read", "generate", "operator", "staff"],
     promptMax: 32000,
     titleMax: 120,
     /** Tasks one employee works on at once = the "parallel jobs" setting of its account. */
@@ -115,6 +115,8 @@ export const FACTS = {
       { rest: "GET /v1/employees/{ref}/snapshots", tool: "employee_snapshots", scope: "staff" },
       { rest: "POST /v1/employees/{ref}/snapshots/{id}/restore", tool: "employee_restore", scope: "staff" },
       { rest: "GET /v1/accounts", tool: "account_list", scope: "staff" },
+      { rest: "GET /v1/server/status", tool: null, scope: "operator" },
+      { rest: "GET /v1/accounts/status", tool: null, scope: "operator" },
       { rest: "POST /v1/employees/{ref}/account", tool: "employee_set_account", scope: "staff" },
       { rest: "DELETE /v1/employees/{ref}/account", tool: "employee_set_account", scope: "staff" },
       { rest: "GET /v1/employees/{ref}/swaps", tool: "employee_swaps", scope: "staff" },
