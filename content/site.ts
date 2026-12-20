@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.11",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Fix: the main sidebar panel button now folds the sidebar to an icon rail and back at any desktop width, widening the Grup Chat timeline; the choice persists across restarts.",
+      "vi": "Perbaikan: tombol panel sidebar utama sekarang melipat sidebar menjadi rail ikon dan membukanya lagi di semua lebar desktop; pilihan tersimpan setelah restart.",
+      "zh": "Fix: main sidebar panel button folds/unfolds at any desktop width and persists.",
+      "ja": "Fix: main sidebar panel button folds/unfolds at any desktop width and persists."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.10",
   "date": "2026-12-20",
   "bytes": null,

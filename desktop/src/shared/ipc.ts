@@ -338,6 +338,7 @@ export const SETTINGS_VALIDATORS: Record<string, z.ZodTypeAny> = {
   extendMaxSteps: z.number().int().min(1).max(60),
   language: z.enum(["vi", "en", "zh", "ja"]),
   updateCheck: z.boolean(),
+  sidebarCollapsed: z.boolean(),
 };
 
 export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; code?: string };

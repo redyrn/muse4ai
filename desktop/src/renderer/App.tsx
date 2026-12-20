@@ -121,6 +121,15 @@ export function App() {
   const r = useRoute();
   const width = useWindowWidth();
   const sidebarCollapsed = useUi((s) => s.snap?.settings.sidebarCollapsed ?? false);
+  // Beta.11: manual toggle wins immediately (optimistic) and over the <1280 auto-rail, so the
+  // panel button always folds/unfolds on click at any desktop width; the choice is persisted.
+  const [sidebarManual, setSidebarManual] = useState<boolean | null>(null);
+  const sidebarFolded = sidebarManual ?? (width < 1280 || sidebarCollapsed);
+  const toggleSidebar = () => {
+    const next = !sidebarFolded;
+    setSidebarManual(next);
+    void call("settings.set", { key: "sidebarCollapsed", value: next }, { quiet: true }).catch(() => undefined);
+  };
   const [quitting, setQuitting] = useState(false);
 
   useHotkey((e) => {
@@ -205,7 +214,7 @@ export function App() {
     <div className="relative flex h-full">
       <div className="canvas-glow" aria-hidden />
       <TitleBar />
-      {!onboarding && <Sidebar collapsed={width < 1280 || sidebarCollapsed} onToggle={() => void call("settings.set", { key: "sidebarCollapsed", value: !sidebarCollapsed }, { quiet: true })} />}
+      {!onboarding && <Sidebar collapsed={sidebarFolded} onToggle={toggleSidebar} />}
       <main className="relative z-10 flex min-w-0 flex-1 flex-col pt-11" id="main">
         <SystemBanners />
         {!onboarding && <BridgeBanner />}

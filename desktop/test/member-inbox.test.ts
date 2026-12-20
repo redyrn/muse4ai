@@ -104,6 +104,6 @@ describe("beta.10 UI subgrup + panel sidebar", () => {
     expect(chrome).toContain('aria-controls="sidebar-utama"');
     expect(app).toContain("settings.sidebarCollapsed");
     expect(app).toContain('key: "sidebarCollapsed"');
-    expect(app).toContain("width < 1280 || sidebarCollapsed");
+    expect(app).toContain("sidebarManual ?? (width < 1280 || sidebarCollapsed)");
   });
 });

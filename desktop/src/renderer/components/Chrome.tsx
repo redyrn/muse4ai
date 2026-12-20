@@ -56,6 +56,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle?
             aria-expanded={!collapsed}
             aria-controls="sidebar-utama"
             title={collapsed ? t("Mở thanh bên") : t("Thu gọn thanh bên")}
+            className="no-drag relative z-40"
             onClick={onToggle}
           >
             {collapsed ? <PanelLeft className="size-5" aria-hidden /> : <PanelLeftClose className="size-5" aria-hidden />}
