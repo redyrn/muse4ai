@@ -22,6 +22,8 @@ export default {
   " (đã thu hồi)": " （取り消し済み）",
   "Đang chờ tài khoản": "アカウントを待機中",
   "Điều hướng chính": "メインナビゲーション",
+  "Thu gọn thanh bên": "サイドバーを折りたたむ",
+  "Mở thanh bên": "サイドバーを展開",
   "{badge} lượt chưa xong": "未完了のジョブ{badge}件",
   "Có lượt cần anh xem": "確認が必要なジョブがあります",
   "Tài khoản": "アカウント",

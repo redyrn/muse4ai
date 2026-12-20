@@ -178,7 +178,7 @@ export const COMMANDS = {
   "library.get": z.object({ assetId: id }),
 
   "settings.set": z.object({
-    key: z.enum(["perAccountConcurrency", "globalConcurrency", "preSubmitRetries", "notifications", "launchAtLogin", "displayMode", "onboardingStep", "riskAccepted", "lastRoute", "closeToTrayExplained", "extendMaxSteps", "bridgeHttpEnabled", "concurrencyUiPages", "language", "updateCheck"]),
+    key: z.enum(["perAccountConcurrency", "globalConcurrency", "preSubmitRetries", "notifications", "launchAtLogin", "displayMode", "onboardingStep", "riskAccepted", "lastRoute", "closeToTrayExplained", "extendMaxSteps", "bridgeHttpEnabled", "concurrencyUiPages", "language", "updateCheck", "sidebarCollapsed"]),
     value: z.union([z.number(), z.boolean(), z.string().max(300)]),
   }),
   "settings.pickLibraryDir": z.object({}),

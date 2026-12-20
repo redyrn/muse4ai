@@ -29,6 +29,8 @@ export default {
   "Đang chờ tài khoản": "Waiting for an account",
   // renderer/components/Chrome.tsx
   "Điều hướng chính": "Main navigation",
+  "Thu gọn thanh bên": "Collapse sidebar",
+  "Mở thanh bên": "Expand sidebar",
   "{badge} lượt chưa xong": "{badge} unfinished {badge|job|jobs}",
   "Có lượt cần anh xem": "Some jobs need review",
   "Tài khoản": "Account",

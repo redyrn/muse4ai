@@ -120,6 +120,7 @@ export function App() {
   const connected = useUi((s) => s.connected);
   const r = useRoute();
   const width = useWindowWidth();
+  const sidebarCollapsed = useUi((s) => s.snap?.settings.sidebarCollapsed ?? false);
   const [quitting, setQuitting] = useState(false);
 
   useHotkey((e) => {
@@ -204,7 +205,7 @@ export function App() {
     <div className="relative flex h-full">
       <div className="canvas-glow" aria-hidden />
       <TitleBar />
-      {!onboarding && <Sidebar collapsed={width < 1280} />}
+      {!onboarding && <Sidebar collapsed={width < 1280 || sidebarCollapsed} onToggle={() => void call("settings.set", { key: "sidebarCollapsed", value: !sidebarCollapsed }, { quiet: true })} />}
       <main className="relative z-10 flex min-w-0 flex-1 flex-col pt-11" id="main">
         <SystemBanners />
         {!onboarding && <BridgeBanner />}

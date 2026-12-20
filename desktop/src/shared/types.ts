@@ -437,6 +437,8 @@ export interface Settings {
   language: Locale;
   /** Build 3.3 AC-UPD-02 — check the website for a newer version at start and every 12 hours (on by default). */
   updateCheck: boolean;
+  /** Beta.10 — main sidebar folded to an icon rail; persisted so chat keeps its width across restarts. */
+  sidebarCollapsed: boolean;
 }
 
 export interface EngineStatus {

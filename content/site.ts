@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.10",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup Chat member inbox: open Juno/Baxter/Pepper/Merlin/Pax subthreads to see who chats or assigns each member, with sender/direction/search filters; main sidebar folds to an icon rail to widen the chat area.",
+      "vi": "Grup Chat: inbox per anggota dengan filter pengirim/arah/pencarian; sidebar utama dapat dilipat menjadi rail ikon.",
+      "zh": "Grup Chat member inbox with sender/direction/search filters; main sidebar folds to an icon rail.",
+      "ja": "Grup Chat member inbox with sender/direction/search filters; main sidebar folds to an icon rail."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.9",
   "date": "2026-12-20",
   "bytes": null,

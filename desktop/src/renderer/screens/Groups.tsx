@@ -1,6 +1,6 @@
 import { ArrowDown, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Send, Square, UserPlus, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupDetail, type GroupTaskStatus } from "@shared/groups";
+import { buildMemberInbox, filterMemberInbox, GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupDetail, type GroupTaskStatus, type MemberInboxDirection } from "@shared/groups";
 import type { StatusTone } from "@shared/accountMachine";
 import { EmployeeAvatar } from "../components/EmployeeBits";
 import { Button, Empty, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
@@ -101,6 +101,11 @@ export function Groups() {
   const [inspectorDrawerOpen, setInspectorDrawerOpen] = useState(false);
   const [tab, setTab] = useState<InspectorTab>("ringkasan");
   const [hasNew, setHasNew] = useState(false);
+  // Beta.10 Subgrup/Inbox Anggota (read-only): anggota terpilih + filter pengirim/arah/pencarian.
+  const [inboxMemberId, setInboxMemberId] = useState<string | null>(null);
+  const [inboxSender, setInboxSender] = useState("all");
+  const [inboxDirection, setInboxDirection] = useState<"all" | MemberInboxDirection>("all");
+  const [inboxQuery, setInboxQuery] = useState("");
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -221,6 +226,7 @@ export function Groups() {
     if (!detailGroupId) return;
     if (prevGroupRef.current !== detailGroupId) {
       prevGroupRef.current = detailGroupId;
+      setInboxMemberId(null); setInboxSender("all"); setInboxDirection("all"); setInboxQuery("");
       prevCountRef.current = messageCount;
       nearBottomRef.current = true;
       setHasNew(false);
@@ -869,6 +875,52 @@ export function Groups() {
                   </Button>
                 </header>
 
+
+                {/* Beta.10 Subgrup Anggota: Semua Komunikasi + inbox per anggota (read-only). */}
+                <nav aria-label="Subgrup anggota" className="grup-chip-row flex gap-1.5 overflow-x-auto border-b border-line px-4 py-2">
+                  <button type="button" aria-pressed={!inboxMemberId} onClick={() => setInboxMemberId(null)}
+                    className={cx("shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-medium", !inboxMemberId ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink")}>
+                    Semua Komunikasi
+                  </button>
+                  {detail.members.map((m) => {
+                    const stats = detail.summary.members.find((x) => x.employeeId === m.employeeId);
+                    const on = inboxMemberId === m.employeeId;
+                    return (
+                      <button key={m.employeeId} type="button" aria-pressed={on} title={`${shortMemberName(m)} — ${m.employeeName}`}
+                        onClick={() => { setInboxMemberId(on ? null : m.employeeId); setInboxSender("all"); setInboxDirection("all"); }}
+                        className={cx("flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-sm font-medium", on ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink")}>
+                        <EmployeeAvatar avatar={m.avatar} size={20} />
+                        {shortMemberName(m)}
+                        {(stats?.active ?? 0) > 0 && <span className="rounded-full bg-accent px-1.5 text-xs font-semibold text-white">{stats!.active}</span>}
+                      </button>
+                    );
+                  })}
+                </nav>
+                {inboxMemberId && (() => {
+                  const member = detail.members.find((m) => m.employeeId === inboxMemberId);
+                  if (!member) return null;
+                  const chip = (on: boolean) => cx("shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium", on ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink");
+                  return (
+                    <div className="border-b border-line px-4 py-2" aria-label={`Filter inbox ${shortMemberName(member)}`}>
+                      <p className="text-sm font-semibold text-ink">Inbox {shortMemberName(member)} <span className="font-normal text-ink-2">— siapa men-chat/menugaskan {shortMemberName(member)}, balasan & handoff-nya (read-only)</span></p>
+                      <div className="grup-chip-row mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-1">
+                        <button type="button" className={chip(inboxSender === "all")} aria-pressed={inboxSender === "all"} onClick={() => setInboxSender("all")}>Semua pengirim</button>
+                        <button type="button" className={chip(inboxSender === "redy")} aria-pressed={inboxSender === "redy"} onClick={() => setInboxSender("redy")}>Dari Redy</button>
+                        {detail.members.map((m) => (
+                          <button key={m.employeeId} type="button" className={chip(inboxSender === m.employeeId)} aria-pressed={inboxSender === m.employeeId} onClick={() => setInboxSender(m.employeeId)}>Dari {shortMemberName(m)}</button>
+                        ))}
+                        <button type="button" className={chip(inboxSender === "system")} aria-pressed={inboxSender === "system"} onClick={() => setInboxSender("system")}>Dari Sistem</button>
+                        <span className="mx-1 h-4 w-px shrink-0 bg-line" aria-hidden />
+                        {([["all", "Semua arah"], ["masuk", "Masuk"], ["keluar", "Keluar"]] as const).map(([v, label]) => (
+                          <button key={v} type="button" className={chip(inboxDirection === v)} aria-pressed={inboxDirection === v} onClick={() => setInboxDirection(v)}>{label}</button>
+                        ))}
+                        <input value={inboxQuery} onChange={(e) => setInboxQuery(e.target.value)} placeholder="Cari komunikasi…" aria-label="Cari komunikasi anggota"
+                          className="ml-auto w-44 shrink-0 rounded-full border border-line-strong bg-surface px-3 py-1 text-sm text-ink placeholder:text-ink-3" />
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="relative min-h-0 flex-1">
                   <div
                     ref={scrollRef}
@@ -878,7 +930,27 @@ export function Groups() {
                     className="scroll-area h-full overflow-y-auto px-4 py-4"
                   >
                     <div className="mx-auto flex w-full max-w-[880px] flex-col gap-3">
-                      {detail.messages.map((m) => {
+                      {inboxMemberId ? (() => {
+                        const member = detail.members.find((m) => m.employeeId === inboxMemberId);
+                        if (!member) return null;
+                        const entries = filterMemberInbox(buildMemberInbox(detail, inboxMemberId), { sender: inboxSender, direction: inboxDirection, query: inboxQuery });
+                        if (!entries.length) return <p className="py-8 text-center text-sm text-ink-2">Tidak ada komunikasi {shortMemberName(member)} yang cocok dengan filter ini.</p>;
+                        return entries.map((e) => {
+                          const recipients = e.recipientIds.map((id) => { const r = detail.members.find((m) => m.employeeId === id); return r ? shortMemberName(r) : "Anggota"; });
+                          const arrow = e.direction === "keluar" ? `${e.senderName} → ${recipients.length ? recipients.join(", ") : "Grup"}` : `${e.senderName} → ${shortMemberName(member)}`;
+                          return (
+                            <article key={e.key} data-inbox-entry className={cx("max-w-[85%] rounded-[16px] px-4 py-3", e.direction === "keluar" ? "self-end bg-ink text-on-ink" : "self-start bg-surface text-ink shadow-sm")}>
+                              <div className={cx("flex flex-wrap items-center gap-2 text-xs font-semibold", e.direction === "keluar" ? "text-on-ink/80" : "text-ink-2")}>
+                                <span>{arrow}</span>
+                                <Pill tone={e.sourceType === "blocker" ? "danger" : e.sourceType === "artifact" ? "accent" : "neutral"}>{e.kindLabel}</Pill>
+                                {e.status && <Pill tone={TONE[e.status]}>{GROUP_TASK_LABEL[e.status]}{e.taskCode ? ` · ${e.taskCode}` : ""}</Pill>}
+                                <time className="ml-auto shrink-0 font-normal opacity-70">{time(e.createdAt)}</time>
+                              </div>
+                              <p className="mt-1 whitespace-pre-wrap break-words text-base leading-relaxed">{e.body}</p>
+                            </article>
+                          );
+                        });
+                      })() : detail.messages.map((m) => {
                         const sender = detail.members.find((member) => member.employeeId === m.senderEmployeeId);
                         return (
                           <article key={m.id} className={cx("max-w-[85%] rounded-[16px] px-4 py-3", m.kind === "user" ? "self-end bg-ink text-on-ink" : "self-start bg-surface text-ink shadow-sm")}>

@@ -29,6 +29,8 @@ export default {
   "Đang chờ tài khoản": "等待账号",
   // renderer/components/Chrome.tsx
   "Điều hướng chính": "主导航",
+  "Thu gọn thanh bên": "折叠侧边栏",
+  "Mở thanh bên": "展开侧边栏",
   "{badge} lượt chưa xong": "{badge} 个未完成任务",
   "Có lượt cần anh xem": "有任务需要你查看",
   "Tài khoản": "账号",

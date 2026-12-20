@@ -141,7 +141,10 @@ const fold = (s: string) =>
 export function mentionAliases(m: Pick<GroupMember, "employeeName" | "employeeHandle">): string[] {
   const name = fold(m.employeeName).replace(/[^a-z0-9]+/g, "");
   const handle = fold(m.employeeHandle).replace(/^@/, "");
-  return [...new Set([handle, handle.split("-")[0], name].filter(Boolean))];
+  // Nama pendek Tim Muse juga alias tag: @juno/@baxter/@pepper/@merlin/@pax.
+  const team: [RegExp, string][] = [[/full-stack/, "juno"], [/frontend/, "baxter"], [/backend/, "pepper"], [/qa-reviewer/, "merlin"], [/qa-dokumentasi/, "pax"]];
+  const teamAlias = team.find(([re]) => re.test(`${fold(m.employeeName)} ${handle}`))?.[1];
+  return [...new Set([handle, handle.split("-")[0], name, teamAlias].filter(Boolean) as string[])];
 }
 
 /**
@@ -304,7 +307,14 @@ export const GROUP_EVIDENCE_KINDS = ["patch", "commit", "test", "screenshot", "r
 export function shortMemberName(m: Pick<GroupMember, "employeeName" | "employeeHandle">): string {
   const known = ["Juno", "Baxter", "Pepper", "Merlin", "Pax"].find((n) =>
     new RegExp(`\\b${n}\\b`, "i").test(`${m.employeeName} ${m.employeeHandle}`));
-  return known ?? (m.employeeName.trim().split(/\s+/)[0] || m.employeeName);
+  if (known) return known;
+  // Employee Tim Muse sering bernama per role ("Backend Tim Muse" / @backend-tim-muse).
+  const roleName: [RegExp, string][] = [
+    [/full-stack/i, "Juno"], [/frontend/i, "Baxter"], [/backend/i, "Pepper"],
+    [/qa-reviewer|qa \/ reviewer/i, "Merlin"], [/qa-dokumentasi|qa \/ dokumentasi/i, "Pax"],
+  ];
+  const byRole = roleName.find(([re]) => re.test(`${m.employeeName} ${m.employeeHandle}`));
+  return byRole?.[1] ?? (m.employeeName.trim().split(/\s+/)[0] || m.employeeName);
 }
 
 /** Normalized task fingerprint for deduplication (target + purpose). */
@@ -318,4 +328,95 @@ export function groupTaskFingerprint(employeeId: string, instruction: string): s
 /** Semantic loop phrases that must not keep spawning tasks. */
 export function isGroupLoopPhrase(instruction: string): boolean {
   return /(minta|kirim|butuh).{0,40}(kontrak|link repo|persetujuan|bukti yang sama)|verifikasi ulang.{0,40}(commit|bukti)/i.test(instruction);
+}
+
+/** Beta.10 Subgrup/Inbox Anggota — view terfilter dari data kanonis grup, bukan salinan chat. */
+export type MemberInboxSender = "redy" | "system" | string; // employeeId untuk employee
+export type MemberInboxDirection = "masuk" | "keluar" | "partisipasi";
+export interface MemberInboxEntry {
+  key: string;
+  sourceType: "message" | "blocker" | "artifact";
+  sourceId: string;
+  sender: MemberInboxSender;
+  senderName: string;
+  recipientIds: string[];
+  direction: MemberInboxDirection;
+  kindLabel: string;
+  body: string;
+  status: GroupTaskStatus | null;
+  taskCode: string | null;
+  createdAt: number;
+}
+export interface MemberInboxFilter {
+  sender?: string; // "all" | "redy" | "system" | employeeId
+  direction?: "all" | MemberInboxDirection;
+  query?: string;
+}
+
+export function buildMemberInbox(
+  detail: Pick<GroupDetail, "members" | "messages" | "tasks" | "blockers" | "artifacts">,
+  memberId: string,
+): MemberInboxEntry[] {
+  const member = detail.members.find((m) => m.employeeId === memberId);
+  if (!member) return [];
+  const taskById = new Map(detail.tasks.map((t) => [t.id, t]));
+  const nameOf = (id: string | null) => {
+    const m = detail.members.find((x) => x.employeeId === id);
+    return m ? shortMemberName(m) : "Anggota";
+  };
+  const entries = new Map<string, MemberInboxEntry>();
+  const push = (e: MemberInboxEntry) => { if (!entries.has(e.key)) entries.set(e.key, e); };
+
+  for (const msg of detail.messages) {
+    const task = msg.groupTaskId ? taskById.get(msg.groupTaskId) : undefined;
+    const sender: MemberInboxSender = msg.kind === "user" ? "redy" : msg.kind === "employee" && msg.senderEmployeeId ? msg.senderEmployeeId : "system";
+    let recipientIds: string[] = [];
+    if (msg.kind === "user") recipientIds = parseGroupMentions(msg.body, detail.members).map((m) => m.employeeId);
+    else if (msg.kind === "employee" && msg.senderEmployeeId) {
+      recipientIds = parseGroupHandoffs(msg.body, detail.members, msg.senderEmployeeId).accepted.map((h) => h.member.employeeId);
+      if (task && task.employeeId !== msg.senderEmployeeId) recipientIds.push(task.employeeId);
+    } else if (task) recipientIds = [task.employeeId];
+    recipientIds = [...new Set(recipientIds)];
+    const relevant = sender === memberId || recipientIds.includes(memberId) || task?.employeeId === memberId || task?.handoffFromEmployeeId === memberId;
+    if (!relevant) continue;
+    const direction: MemberInboxDirection = sender === memberId ? "keluar" : recipientIds.includes(memberId) || task?.employeeId === memberId ? "masuk" : "partisipasi";
+    push({
+      key: `message:${msg.id}`, sourceType: "message", sourceId: msg.id, sender,
+      senderName: sender === "redy" ? "Redy" : sender === "system" ? "Sistem" : nameOf(sender),
+      recipientIds, direction,
+      kindLabel: msg.kind === "user" ? "Perintah" : msg.kind === "employee" ? (recipientIds.length ? "Handoff/Balasan" : "Balasan") : "Sistem",
+      body: msg.body, status: task?.status ?? null, taskCode: task?.employeeTaskCode ?? null, createdAt: msg.createdAt,
+    });
+  }
+  for (const b of detail.blockers ?? []) {
+    const task = taskById.get(b.groupTaskId);
+    if (!task || (task.employeeId !== memberId && task.handoffFromEmployeeId !== memberId)) continue;
+    push({
+      key: `blocker:${b.groupTaskId}`, sourceType: "blocker", sourceId: b.groupTaskId,
+      sender: task.employeeId, senderName: nameOf(task.employeeId), recipientIds: [],
+      direction: task.employeeId === memberId ? "keluar" : "masuk", kindLabel: b.resolvedAt ? "Kendala teratasi" : "Kendala",
+      body: b.blocker, status: task.status, taskCode: task.employeeTaskCode, createdAt: b.createdAt,
+    });
+  }
+  for (const a of detail.artifacts ?? []) {
+    const task = a.groupTaskId ? taskById.get(a.groupTaskId) : undefined;
+    const byMember = a.createdBy === member.employeeName || a.createdBy === shortMemberName(member);
+    if (!byMember && task?.employeeId !== memberId) continue;
+    push({
+      key: `artifact:${a.id}`, sourceType: "artifact", sourceId: a.id,
+      sender: byMember ? memberId : "system", senderName: byMember ? shortMemberName(member) : a.createdBy,
+      recipientIds: task ? [task.employeeId] : [], direction: byMember ? "keluar" : "masuk",
+      kindLabel: `Artefak ${a.kind}`, body: `${a.name}\n${a.content}`.slice(0, 2000),
+      status: task?.status ?? null, taskCode: task?.employeeTaskCode ?? null, createdAt: a.createdAt,
+    });
+  }
+  return [...entries.values()].sort((x, y) => x.createdAt - y.createdAt);
+}
+
+export function filterMemberInbox(entries: readonly MemberInboxEntry[], filter: MemberInboxFilter): MemberInboxEntry[] {
+  const q = fold(filter.query ?? "").trim();
+  return entries.filter((e) =>
+    (!filter.sender || filter.sender === "all" || e.sender === filter.sender) &&
+    (!filter.direction || filter.direction === "all" || e.direction === filter.direction) &&
+    (!q || fold(`${e.senderName} ${e.kindLabel} ${e.body}`).includes(q)));
 }
