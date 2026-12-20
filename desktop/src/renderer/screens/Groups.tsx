@@ -1,6 +1,6 @@
 import { ArrowDown, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Send, Square, UserPlus, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { buildMemberInbox, filterMemberInbox, GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupDetail, type GroupTaskStatus, type MemberInboxDirection } from "@shared/groups";
+import { buildMemberInbox, filterMemberInbox, GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupBlocker, type GroupDetail, type GroupTask, type GroupTaskStatus, type GroupWorkItem, type GroupWorkStatus, type MemberInboxDirection } from "@shared/groups";
 import { SWARM_MODES, SWARM_SUBAGENT_LABEL, type SwarmMode } from "@shared/swarm";
 import type { StatusTone } from "@shared/accountMachine";
 import { EmployeeAvatar } from "../components/EmployeeBits";
@@ -16,7 +16,14 @@ import { cx } from "../lib/ui";
 // P0 UI/UX: timeline dominan, daftar grup bisa diciutkan jadi rail, panel kanan jadi inspector
 // bertab yang bisa ditutup (inline >=1280px, drawer overlay 900-1279px, satu kolom + drawer <900px),
 // composer ringkas/stabil, auto-scroll kondisional dengan tombol "Pesan baru".
-// Kontrak data tidak berubah: group.list/detail/create/send/addMembers/cancelTask apa adanya.
+// KONTRAK KANONIS Multica Fase 1 (satu acuan, clean-room): basis f262412, branch kerja tunggal
+// feat/multica-fase1-work-inbox-steer, timeline tetap dominan, SWARM beku. Frontend Baxter:
+// work item (ownerEmployeeId/ownerName/openDecisionCount + detail terpilih, IPC
+// group.setWorkItemOwner), tab Keputusan + badge open (IPC tunggal group.resolveDecision),
+// steer IPC tunggal group.steerTask + clientRequestId idempoten (claim/working antre FIFO,
+// blocked/review follow-up langsung, done/failed/cancelled/grup beku ditolak, tanpa tugas
+// duplikat). Tabel/migrasi/IPC backend milik Pepper; tipe kanonis di bawah lokal-opsional agar
+// UI tetap jalan sebelum field backend mendarat di shared, lalu tinggal dihapus saat integrasi.
 
 const TONE: Record<GroupTaskStatus, StatusTone> = {
   claim: "attention",
@@ -39,17 +46,117 @@ const DRAWER_FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 type ViewportMode = "wide" | "mid" | "narrow";
-type InspectorTab = "ringkasan" | "swarm" | "tugas" | "kendala" | "bukti" | "anggota" | "aturan";
+type InspectorTab = "ringkasan" | "pekerjaan" | "swarm" | "tugas" | "keputusan" | "bukti" | "anggota" | "aturan";
+type WorkFilter = "semua" | "aktif" | "terhambat" | "review" | "selesai";
+type DecisionFilter = "semua" | "terhambat" | "review" | "kritis";
+
+/** Target composer Koreksi tugas: selalu terikat tugas asal, bukan perintah bebas. */
+interface SteerTarget {
+  groupTaskId: string;
+  workItemId: string | null;
+  employeeName: string;
+  employeeHandle: string;
+  taskCode: string | null;
+  title: string;
+  status: GroupTaskStatus;
+}
+
+/** Field kanonis Fase 1 dari backend Pepper (opsional sampai mendarat di shared). */
+type CanonicalWorkItem = GroupWorkItem & {
+  ownerEmployeeId?: string | null;
+  ownerName?: string | null;
+  openDecisionCount?: number;
+};
+interface CanonicalDecision {
+  id: string;
+  workItemId?: string | null;
+  groupTaskId?: string | null;
+  kind?: string;
+  title?: string;
+  detail?: string;
+  status?: string;
+  critical?: boolean;
+  priority?: string;
+  createdAt?: number;
+  resolvedAt?: number | null;
+  evidence?: string | null;
+}
+interface CanonicalSteer {
+  id: string;
+  groupTaskId: string;
+  workItemId?: string | null;
+  text?: string;
+  status?: string;
+  createdAt: number;
+}
+type CanonicalDetail = GroupDetail & {
+  workItems: CanonicalWorkItem[];
+  decisions?: CanonicalDecision[];
+  steers?: CanonicalSteer[];
+};
+
+/** Satu item inbox keputusan, diturunkan dari tugas terhambat/review + kendala aktif. */
+interface DecisionItem {
+  key: string;
+  /** Id baris chat_group_decisions; null hanya pada fallback turunan sebelum backend mendarat. */
+  decisionId: string | null;
+  kind: "terhambat" | "review";
+  task: GroupTask;
+  blocker: GroupBlocker | null;
+  workItem: CanonicalWorkItem | null;
+  critical: boolean;
+  title: string | null;
+  detail: string | null;
+}
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
   { id: "ringkasan", label: "Ringkasan" },
+  { id: "pekerjaan", label: "Pekerjaan" },
   { id: "swarm", label: "SWARM" },
   { id: "tugas", label: "Tugas" },
-  { id: "kendala", label: "Kendala" },
+  { id: "keputusan", label: "Keputusan" },
   { id: "bukti", label: "Bukti" },
   { id: "anggota", label: "Anggota" },
   { id: "aturan", label: "Aturan" },
 ];
+
+const WORK_LABEL: Record<GroupWorkStatus, string> = {
+  planned: "Direncanakan",
+  running: "Berjalan",
+  blocked: "Terhambat",
+  review: "Menunggu review",
+  done: "Selesai",
+  failed: "Gagal",
+  frozen: "Dibekukan",
+};
+
+const WORK_TONE: Record<GroupWorkStatus, StatusTone> = {
+  planned: "neutral",
+  running: "accent",
+  blocked: "danger",
+  review: "attention",
+  done: "ok",
+  failed: "danger",
+  frozen: "neutral",
+};
+
+const WORK_FILTERS: { id: WorkFilter; label: string }[] = [
+  { id: "semua", label: "Semua" },
+  { id: "aktif", label: "Aktif" },
+  { id: "terhambat", label: "Terhambat" },
+  { id: "review", label: "Review" },
+  { id: "selesai", label: "Selesai" },
+];
+
+const DECISION_FILTERS: { id: DecisionFilter; label: string }[] = [
+  { id: "semua", label: "Semua" },
+  { id: "terhambat", label: "Terhambat" },
+  { id: "review", label: "Review" },
+  { id: "kritis", label: "Kritis" },
+];
+
+/** Status tugas yang masih bisa dikoreksi (steer) dari kartu tugas/keputusan. */
+const STEERABLE: GroupTaskStatus[] = ["claim", "working", "blocked", "review"];
 
 /** Breakpoint P0: inspector inline >=1280px, drawer 900-1279px, satu kolom penuh <900px. */
 function useViewportMode(): ViewportMode {
@@ -111,6 +218,18 @@ export function Groups() {
   // Beta.11 SWARM fondasi: mode + tujuan perintah SWARM dari panel.
   const [swarmMode, setSwarmMode] = useState<SwarmMode>("aman");
   const [swarmGoal, setSwarmGoal] = useState("");
+  // Fase 1: work item terpilih, filter papan/inbox, composer Koreksi tugas, resolusi keputusan.
+  const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
+  const [workFilter, setWorkFilter] = useState<WorkFilter>("semua");
+  const [decisionFilter, setDecisionFilter] = useState<DecisionFilter>("semua");
+  const [steerTarget, setSteerTarget] = useState<SteerTarget | null>(null);
+  const [steerText, setSteerText] = useState("");
+  const [steerSending, setSteerSending] = useState(false);
+  const [steerNotice, setSteerNotice] = useState("");
+  const [lastSteer, setLastSteer] = useState<Record<string, number>>({});
+  const [resolutionEvidence, setResolutionEvidence] = useState<Record<string, string>>({});
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [artifactSending, setArtifactSending] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -126,6 +245,12 @@ export function Groups() {
   // melewati breakpoint meng-unmount panel itu (fokus jatuh ke body tanpa focusin baru).
   const focusZoneRef = useRef<"daftar" | "inspector" | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const steerTextRef = useRef<HTMLTextAreaElement>(null);
+  // Anti-double-click steer: guard sinkron + tombol disabled/loading selama pengiriman.
+  const steerSendingRef = useRef(false);
+  // clientRequestId steer dibuat sekali per composer dan dipakai ulang saat retry: idempoten.
+  const steerRequestIdRef = useRef<string>("");
+  const [ownerSaving, setOwnerSaving] = useState(false);
   const nearBottomRef = useRef(true);
   const prevGroupRef = useRef<string | null>(null);
   const prevCountRef = useRef(0);
@@ -376,6 +501,238 @@ export function Groups() {
   const memberIds = useMemo(() => new Set(detail?.members.map((m) => m.employeeId) ?? []), [detail]);
   const nonMembers = employees.filter((e) => !memberIds.has(e.id));
 
+  // ---------------------------------------------------------------- Fase 1: work item + keputusan + steer
+  const canonical = detail as CanonicalDetail | null;
+  const workItems: CanonicalWorkItem[] = canonical?.workItems ?? [];
+  // Work item terpilih: pilihan pengguna bila masih ada di grup ini, selain itu pekerjaan
+  // aktif pertama. Turunan murni dari detail, jadi ganti grup tidak membawa pilihan basi.
+  const selectedWork =
+    workItems.find((w) => w.id === selectedWorkId) ??
+    workItems.find((w) => w.status === "running" || w.status === "blocked" || w.status === "review") ??
+    workItems[0] ??
+    null;
+  const tasksForWork = (workItemId: string) =>
+    (detail?.tasks ?? [])
+      .filter((t) => t.workItemId === workItemId)
+      .sort((a, b) => Number(STEERABLE.includes(b.status)) - Number(STEERABLE.includes(a.status)) || b.updatedAt - a.updatedAt);
+  const ownersForWork = (workItemId: string) => [...new Set(tasksForWork(workItemId).map((t) => t.employeeName))];
+  const ownerLabel = (w: CanonicalWorkItem) => w.ownerName ?? (ownersForWork(w.id).join(", ") || "belum ada");
+  const openDecisionsForWork = (w: CanonicalWorkItem) =>
+    w.openDecisionCount ?? decisions.filter((d) => d.workItem?.id === w.id).length;
+  const workById = (id: string | null) => workItems.find((w) => w.id === id) ?? null;
+  const filteredWorkItems = workItems.filter((w) =>
+    workFilter === "semua" ? true
+    : workFilter === "aktif" ? w.status === "running" || w.status === "planned"
+    : workFilter === "terhambat" ? w.status === "blocked"
+    : workFilter === "review" ? w.status === "review"
+    : w.status === "done",
+  );
+  const selectWork = (id: string, goToBoard = false) => {
+    setSelectedWorkId(id);
+    if (goToBoard) setTab("pekerjaan");
+  };
+
+  // Inbox keputusan kanonis: baris chat_group_decisions (dedup_key UNIQUE, idempoten di
+  // backend) bila sudah dikirim detail; sebelum backend mendarat, fallback turunan dari
+  // tugas terhambat/review + kendala aktif agar badge/tab tetap jujur. Badge = open saja.
+  const decisions: DecisionItem[] = (() => {
+    if (!detail) return [];
+    const blockerByTask = new Map((detail.blockers ?? []).filter((b) => !b.resolvedAt).map((b) => [b.groupTaskId, b]));
+    const taskById = new Map(detail.tasks.map((t) => [t.id, t]));
+    const canonicalOpen = (canonical?.decisions ?? []).filter(
+      (d) => !d.resolvedAt && (d.status === undefined || d.status === "open" || d.status === "pending"),
+    );
+    if (canonicalOpen.length > 0 || (canonical?.decisions?.length ?? 0) > 0) {
+      const out: DecisionItem[] = [];
+      for (const d of canonicalOpen) {
+        const task = d.groupTaskId ? taskById.get(d.groupTaskId) : undefined;
+        if (!task) continue;
+        out.push({
+          key: d.id,
+          decisionId: d.id,
+          kind: d.kind === "review" ? "review" : "terhambat",
+          task,
+          blocker: blockerByTask.get(task.id) ?? null,
+          workItem: workById(d.workItemId ?? task.workItemId),
+          critical: d.critical ?? (d.priority ? d.priority === "tinggi" : task.priority === "tinggi"),
+          title: d.title ?? null,
+          detail: d.detail ?? null,
+        });
+      }
+      return out.sort((a, b) => Number(b.critical) - Number(a.critical) || b.task.updatedAt - a.task.updatedAt);
+    }
+    const out: DecisionItem[] = [];
+    for (const task of detail.tasks) {
+      const blocker = blockerByTask.get(task.id) ?? null;
+      if (!blocker && task.status !== "blocked" && task.status !== "review") continue;
+      out.push({
+        key: task.id,
+        decisionId: null,
+        kind: task.status === "review" && !blocker ? "review" : "terhambat",
+        task,
+        blocker,
+        workItem: workById(task.workItemId ?? blocker?.workItemId ?? null),
+        critical: task.priority === "tinggi",
+        title: null,
+        detail: null,
+      });
+    }
+    return out.sort((a, b) => Number(b.critical) - Number(a.critical) || b.task.updatedAt - a.task.updatedAt);
+  })();
+  const decisionCount = decisions.length;
+  const filteredDecisions = decisions.filter((d) =>
+    decisionFilter === "semua" ? true : decisionFilter === "kritis" ? d.critical : d.kind === decisionFilter,
+  );
+  const resolvedBlockers = (detail?.blockers ?? []).filter((b) => b.resolvedAt);
+  // Status steer terakhir dari chat_group_steers (kanonis), digabung catatan sesi ini agar
+  // langsung tampil sebelum detail dimuat ulang.
+  const lastSteerRecord = (groupTaskId: string) =>
+    (canonical?.steers ?? []).filter((x) => x.groupTaskId === groupTaskId).sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+  const lastSteerAt = (groupTaskId: string) =>
+    Math.max(lastSteer[groupTaskId] ?? 0, lastSteerRecord(groupTaskId)?.createdAt ?? 0) || null;
+  const steerStatusLabel = (groupTaskId: string) => {
+    const st = lastSteerRecord(groupTaskId)?.status;
+    if (st === "queued" || st === "pending") return "terantre FIFO, terkirim tepat sekali ke tugas yang sama";
+    if (st === "sent" || st === "delivered") return "terkirim ke tugas asal";
+    if (st === "failed") return "gagal terkirim, kirim ulang dengan koreksi baru";
+    return "tercatat untuk tugas asal, menunggu giliran berikutnya";
+  };
+
+  const openSteer = (task: GroupTask) => {
+    setSteerTarget({
+      groupTaskId: task.id,
+      workItemId: task.workItemId,
+      employeeName: task.employeeName,
+      employeeHandle: task.employeeHandle,
+      taskCode: task.employeeTaskCode,
+      title: task.title,
+      status: task.status,
+    });
+    steerRequestIdRef.current = requestId();
+    setSteerText("");
+    setSteerNotice("");
+    requestAnimationFrame(() => steerTextRef.current?.focus());
+  };
+
+  const sendSteer = async () => {
+    const text = steerText.trim();
+    if (!detail || !steerTarget || !text || steerSendingRef.current) return;
+    // Aturan kanonis di UI juga: grup beku / status akhir ditolak sebelum IPC dipanggil.
+    if (detail.group.frozenAt || !STEERABLE.includes(steerTarget.status)) {
+      setSteerNotice("Koreksi ditolak: grup dibekukan atau tugas sudah selesai/gagal/dibatalkan.");
+      return;
+    }
+    steerSendingRef.current = true;
+    setSteerSending(true);
+    try {
+      // IPC tunggal kanonis group.steerTask + clientRequestId idempoten (stabil saat retry):
+      // claim/working antre FIFO tepat sekali ke employee task yang sama, blocked/review
+      // follow-up langsung; backend menolak done/failed/cancelled/grup beku. Tanpa tugas duplikat.
+      const d = await call<GroupDetail>("group.steerTask", {
+        groupTaskId: steerTarget.groupTaskId,
+        workItemId: steerTarget.workItemId ?? undefined,
+        text,
+        clientRequestId: steerRequestIdRef.current || requestId(),
+      });
+      setDetail(d);
+      setLastSteer((prev) => ({ ...prev, [steerTarget.groupTaskId]: Date.now() }));
+      setSteerNotice(
+        steerTarget.status === "blocked" || steerTarget.status === "review"
+          ? `Koreksi untuk ${steerTarget.employeeName} terkirim sebagai follow-up langsung ke tugas asal, tanpa tugas duplikat.`
+          : `Koreksi untuk ${steerTarget.employeeName} terantre FIFO untuk tugas asal dan terkirim tepat sekali; run berjalan tidak diinterupsi di tengah jalan.`,
+      );
+      setSteerTarget(null);
+      setSteerText("");
+    } catch {
+      // Teks + clientRequestId dipertahankan: retry idempoten, tidak menggandakan steer.
+      setSteerNotice("Koreksi belum terkirim. Periksa koneksi lalu kirim ulang; teks dan clientRequestId yang sama tetap dipakai.");
+    } finally {
+      steerSendingRef.current = false;
+      setSteerSending(false);
+    }
+  };
+
+  const resolveDecision = async (item: DecisionItem) => {
+    const evidence = (resolutionEvidence[item.key] ?? "").trim();
+    if (!evidence || resolvingId || !item.decisionId) return;
+    setResolvingId(item.key);
+    try {
+      // IPC tunggal kanonis group.resolveDecision untuk semua resolusi keputusan.
+      const d = await call<GroupDetail>("group.resolveDecision", { decisionId: item.decisionId, evidence });
+      setDetail(d);
+      setResolutionEvidence((prev) => ({ ...prev, [item.key]: "" }));
+    } catch {
+      /* toast dari call(); bukti tetap di input agar bisa dikirim ulang */
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const setWorkItemOwner = async (workItemId: string, ownerEmployeeId: string) => {
+    if (ownerSaving) return;
+    setOwnerSaving(true);
+    try {
+      const d = await call<GroupDetail>("group.setWorkItemOwner", {
+        workItemId,
+        ownerEmployeeId: ownerEmployeeId || null,
+      });
+      setDetail(d);
+    } catch {
+      /* toast dari call(); pilihan pemilik kembali ke nilai detail terakhir */
+    } finally {
+      setOwnerSaving(false);
+    }
+  };
+
+  const chipClass = (on: boolean) =>
+    cx("shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium", on ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink");
+
+  // Composer Koreksi tugas: tampil di inspector dari kartu tugas maupun item keputusan.
+  const steerComposer = steerTarget ? (
+    <div data-grup-steer-composer className="mx-3 mt-2 rounded-[14px] border border-line-strong bg-surface p-3 shadow-sm">
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="min-w-0 text-sm font-semibold text-ink">
+          Koreksi tugas{steerTarget.taskCode ? ` ${steerTarget.taskCode}` : ""} — {steerTarget.employeeName}
+        </h3>
+        <IconButton size="sm" label="Tutup composer koreksi tugas" onClick={() => setSteerTarget(null)}>
+          <X className="size-4" aria-hidden />
+        </IconButton>
+      </div>
+      <p className="mt-0.5 line-clamp-2 break-words text-xs text-ink-2">{steerTarget.title}</p>
+      <p className="mt-1.5 text-xs leading-relaxed text-ink-2">
+        {steerTarget.status === "blocked" || steerTarget.status === "review"
+          ? "Tugas terhambat/menunggu review: koreksi terkirim sebagai follow-up langsung ke tugas asal."
+          : "Tugas claim/working: koreksi mengantre FIFO dan terkirim tepat sekali ke employee task yang sama sebagai giliran berikutnya, tanpa menginterupsi run di tengah jalan."}{" "}
+        tanpa membuat tugas/pekerjaan duplikat; status terantre bukan berarti koreksi sudah diterapkan atau dibaca pemilik tugas.
+      </p>
+      <label className="mt-2 flex flex-col gap-1 text-xs font-medium text-ink">
+        Isi koreksi
+        <textarea
+          ref={steerTextRef}
+          value={steerText}
+          onChange={(e) => setSteerText(e.target.value)}
+          rows={3}
+          placeholder="Contoh: berhenti di pendekatan ini, pakai kontrak file yang sudah dibekukan Juno…"
+          aria-label="Isi koreksi tugas"
+          className="resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        />
+      </label>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="primary"
+          loading={steerSending}
+          disabled={!steerText.trim() || steerSending}
+          icon={<Send className="size-3.5" aria-hidden />}
+          onClick={() => void sendSteer()}
+        >
+          Antrekan koreksi
+        </Button>
+        <Button size="sm" disabled={steerSending} onClick={() => setSteerTarget(null)}>Batal</Button>
+      </div>
+    </div>
+  ) : null;
+
   // ---------------------------------------------------------------- daftar grup (expanded / rail / drawer)
   const groupButton = (g: ChatGroup, inDrawer = false) => (
     <button
@@ -581,9 +938,24 @@ export function Groups() {
                 {detail.summary.active + detail.summary.blocked + detail.summary.review}
               </span>
             )}
+            {t.id === "keputusan" && decisionCount > 0 && (
+              <span
+                className="ml-1 rounded-full bg-danger px-1.5 text-xs font-semibold text-white"
+                aria-label={`${decisionCount} keputusan menunggu`}
+              >
+                {decisionCount}
+              </span>
+            )}
           </button>
         ))}
       </div>
+
+      {steerComposer}
+      {steerNotice && !steerTarget && (
+        <p aria-live="polite" className="mx-3 mt-2 rounded-[12px] bg-ink/5 px-3 py-2 text-xs leading-relaxed text-ink-2">
+          {steerNotice}
+        </p>
+      )}
 
       {tabPanel("ringkasan", (
         <>
@@ -591,10 +963,21 @@ export function Groups() {
           {detail ? (
             <>
               {(detail.workItems ?? []).slice(0, 3).map((w) => (
-                <div key={w.id} className="mt-3 rounded-[12px] bg-surface p-2.5">
-                  <p className="text-sm font-semibold text-ink">{w.title}</p>
-                  <p className="text-xs text-ink-2">Pekerjaan: {w.status} · bukti {w.criteria.filter((c) => w.evidenceKinds.includes(c)).length}/{w.criteria.length} ({w.criteria.join(", ")}) · task DONE {w.doneTasks}/{w.taskCount} (aktivitas, bukan penyelesaian)</p>
-                </div>
+                <button
+                  key={w.id}
+                  type="button"
+                  aria-pressed={selectedWork?.id === w.id}
+                  onClick={() => selectWork(w.id, true)}
+                  className="mt-3 block w-full rounded-[12px] bg-surface p-2.5 text-left shadow-sm hover:bg-ink/5"
+                >
+                  <span className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 text-sm font-semibold text-ink">{w.title}</span>
+                    <Pill tone={WORK_TONE[w.status]}>{WORK_LABEL[w.status]}</Pill>
+                  </span>
+                  <span className="mt-0.5 block text-xs text-ink-2">
+                    Pemilik: {ownerLabel(w)} · keputusan open {openDecisionsForWork(w)} · bukti {w.criteria.filter((c) => w.evidenceKinds.includes(c)).length}/{w.criteria.length} ({w.criteria.join(", ")}) · task DONE {w.doneTasks}/{w.taskCount} (aktivitas, bukan penyelesaian)
+                  </span>
+                </button>
               ))}
               <div className="mt-3 grid grid-cols-4 gap-2 text-center">
                 <div className="rounded-[12px] bg-surface p-2"><div className="text-lg font-semibold text-ink">{detail.summary.active}</div><div className="text-xs text-ink-2">Aktif</div></div>
@@ -622,6 +1005,161 @@ export function Groups() {
         </>
       ))}
 
+
+      {tabPanel("pekerjaan", (
+        <div data-grup-work-board>
+          <h3 className="text-base font-semibold text-ink">Papan Pekerjaan</h3>
+          <p className="mt-1 text-xs leading-relaxed text-ink-2">
+            Work item adalah pusat pekerjaan: tujuan, pemilik, run, keputusan, kendala, artefak, dan kriteria bukti
+            dalam satu detail. Timeline tetap layar utama; papan ini pendamping di panel.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Filter status pekerjaan">
+            {WORK_FILTERS.map((f) => (
+              <button key={f.id} type="button" aria-pressed={workFilter === f.id} onClick={() => setWorkFilter(f.id)} className={chipClass(workFilter === f.id)}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+          {workItems.length === 0 ? (
+            <p className="mt-2 text-sm text-ink-2">Belum ada work item. Tag anggota di composer timeline untuk membuat pekerjaan nyata.</p>
+          ) : filteredWorkItems.length === 0 ? (
+            <p className="mt-2 text-sm text-ink-2">Tidak ada pekerjaan dengan status ini.</p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-2">
+              {filteredWorkItems.map((w) => {
+                const activeRuns = tasksForWork(w.id).filter((t) => STEERABLE.includes(t.status)).length;
+                return (
+                  <li key={w.id}>
+                    <button
+                      type="button"
+                      aria-pressed={selectedWork?.id === w.id}
+                      onClick={() => selectWork(w.id)}
+                      className={cx(
+                        "block w-full rounded-[14px] p-3 text-left shadow-sm",
+                        selectedWork?.id === w.id ? "bg-surface text-ink ring-2 ring-ink" : "bg-surface text-ink hover:bg-ink/5",
+                      )}
+                    >
+                      <span className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 text-sm font-semibold">{w.title}</span>
+                        <Pill tone={WORK_TONE[w.status]}>{WORK_LABEL[w.status]}</Pill>
+                      </span>
+                      <span className="mt-0.5 block text-xs text-ink-2">
+                        Pemilik: {ownerLabel(w)} · keputusan open {openDecisionsForWork(w)} · run aktif {activeRuns} · bukti {w.criteria.filter((c) => w.evidenceKinds.includes(c)).length}/{w.criteria.length} · prioritas {w.priority}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {selectedWork && (
+            <section aria-label={`Detail pekerjaan ${selectedWork.title}`} className="mt-4 rounded-[14px] bg-surface p-3 shadow-sm">
+              <div className="flex items-start justify-between gap-2">
+                <h4 className="min-w-0 text-sm font-semibold text-ink">{selectedWork.title}</h4>
+                <Pill tone={WORK_TONE[selectedWork.status]}>{WORK_LABEL[selectedWork.status]}</Pill>
+              </div>
+              <p className="mt-1 text-xs text-ink-2">
+                Prioritas {selectedWork.priority} · diperbarui {time(selectedWork.updatedAt)} · task DONE {selectedWork.doneTasks}/{selectedWork.taskCount}
+              </p>
+
+              <h5 className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink-2">Tujuan</h5>
+              <p className="mt-0.5 line-clamp-4 break-words text-sm leading-relaxed text-ink">{selectedWork.goal || "Tujuan belum tercatat."}</p>
+
+              <h5 className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink-2">Pemilik</h5>
+              <p className="mt-0.5 text-sm text-ink">{ownerLabel(selectedWork)} · keputusan open {openDecisionsForWork(selectedWork)}</p>
+              <label className="mt-1.5 flex flex-col gap-1 text-xs font-medium text-ink">
+                Tetapkan pemilik pekerjaan
+                <select
+                  value={selectedWork.ownerEmployeeId ?? ""}
+                  disabled={ownerSaving}
+                  onChange={(e) => void setWorkItemOwner(selectedWork.id, e.target.value)}
+                  aria-label={`Pemilik pekerjaan ${selectedWork.title}`}
+                  className="rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <option value="">Belum ditetapkan</option>
+                  {(detail?.members ?? []).map((m) => (
+                    <option key={m.employeeId} value={m.employeeId}>{m.employeeName}</option>
+                  ))}
+                </select>
+              </label>
+
+              <h5 className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink-2">Run / tugas</h5>
+              {tasksForWork(selectedWork.id).length === 0 ? (
+                <p className="mt-0.5 text-sm text-ink-2">Belum ada run untuk pekerjaan ini.</p>
+              ) : (
+                <ul className="mt-1 flex flex-col gap-1.5">
+                  {tasksForWork(selectedWork.id).map((t) => (
+                    <li key={t.id} className="rounded-[10px] bg-ink/5 px-2.5 py-2">
+                      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                        <span className="min-w-0 break-words text-xs font-semibold text-ink">
+                          {t.employeeName}{t.employeeTaskCode ? ` · ${t.employeeTaskCode}` : ""}
+                        </span>
+                        <Pill tone={TONE[t.status]}>{GROUP_TASK_LABEL[t.status]}</Pill>
+                      </span>
+                      <span className="mt-0.5 block break-words text-xs text-ink-2">{t.title}</span>
+                      {lastSteerAt(t.id) && (
+                        <span className="mt-0.5 block text-xs font-medium text-ink-2">
+                          Koreksi terakhir {time(lastSteerAt(t.id)!)} — {steerStatusLabel(t.id)}.
+                        </span>
+                      )}
+                      {STEERABLE.includes(t.status) && (
+                        <Button size="sm" className="mt-1.5" onClick={() => openSteer(t)}>Koreksi tugas</Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h5 className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink-2">Keputusan & kendala</h5>
+              {decisions.filter((d) => d.workItem?.id === selectedWork.id).length === 0 ? (
+                <p className="mt-0.5 text-sm text-ink-2">Tidak ada keputusan/kendala aktif untuk pekerjaan ini.</p>
+              ) : (
+                <ul className="mt-1 flex flex-col gap-1.5">
+                  {decisions.filter((d) => d.workItem?.id === selectedWork.id).map((d) => (
+                    <li key={d.key} className="rounded-[10px] bg-ink/5 px-2.5 py-2 text-xs leading-relaxed text-ink-2">
+                      <span className="font-semibold text-ink">{d.kind === "review" ? "Menunggu review" : "Terhambat"}</span>
+                      {d.critical ? " · kritis" : ""} — {d.blocker?.blocker ?? d.task.blocker ?? d.task.title}
+                      <button type="button" className="ml-1 font-semibold text-accent-ink underline" onClick={() => setTab("keputusan")}>
+                        Buka inbox keputusan
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h5 className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink-2">Artefak & bukti</h5>
+              {(detail?.artifacts ?? []).filter((a) => a.workItemId === selectedWork.id).length === 0 ? (
+                <p className="mt-0.5 text-sm text-ink-2">Belum ada artefak terhubung ke pekerjaan ini.</p>
+              ) : (
+                <ul className="mt-1 flex flex-col gap-1">
+                  {(detail?.artifacts ?? []).filter((a) => a.workItemId === selectedWork.id).map((a) => (
+                    <li key={a.id} className="break-words text-xs text-ink-2">
+                      <span className="font-semibold text-ink">[{a.kind}] {a.name}</span> · oleh {a.createdBy} · {time(a.createdAt)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <Button size="sm" className="mt-2" onClick={() => setTab("bukti")}>Lampirkan artefak ke pekerjaan ini</Button>
+
+              <h5 className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink-2">Kriteria selesai</h5>
+              <ul className="mt-1 flex flex-col gap-1">
+                {selectedWork.criteria.map((c) => (
+                  <li key={c} className="text-xs text-ink-2">
+                    {selectedWork.evidenceKinds.includes(c) ? "✓" : "○"} bukti {c}
+                    {selectedWork.evidenceKinds.includes(c) ? " terhubung" : " belum terhubung"}
+                  </li>
+                ))}
+              </ul>
+              {selectedWork.criteria.some((c) => !selectedWork.evidenceKinds.includes(c)) && (
+                <p className="mt-1 text-xs text-ink-2">
+                  Pekerjaan belum bisa ditandai Selesai sebelum semua kriteria bukti (patch+test+review+field) terhubung dan tidak ada keputusan open.
+                </p>
+              )}
+            </section>
+          )}
+        </div>
+      ))}
 
       {tabPanel("swarm", (
         <>
@@ -752,17 +1290,29 @@ export function Groups() {
                     </p>
                   )}
                   <p className="mt-1 text-xs text-ink-2">Prioritas: {t.priority}{t.followUpOwner ? ` · Tindak lanjut: ${t.followUpOwner}` : ""}</p>
+                  {workById(t.workItemId) && (
+                    <button type="button" className="mt-1 block break-words text-left text-xs font-medium text-accent-ink underline" onClick={() => selectWork(t.workItemId!, true)}>
+                      Pekerjaan: {workById(t.workItemId)!.title}
+                    </button>
+                  )}
+                  {lastSteerAt(t.id) && (
+                    <p className="mt-1 text-xs font-medium text-ink-2">
+                      Koreksi terakhir {time(lastSteerAt(t.id)!)} — {steerStatusLabel(t.id)}.
+                    </p>
+                  )}
                   {t.blocker && <p className="mt-1.5 break-words text-sm text-danger-ink">{t.status === "review" ? "Review" : "Blocker"}: {t.blocker}</p>}
                   {t.error && <p className="mt-1.5 break-words text-sm text-danger-ink">{t.error}</p>}
-                  {(['claim','working','blocked','review'].includes(t.status)) && (
-                    <Button
-                      size="sm"
-                      className="mt-2"
-                      icon={<Square className="size-3.5" />}
-                      onClick={() => void call<GroupDetail>("group.cancelTask", { groupTaskId: t.id }).then(setDetail).catch(() => undefined)}
-                    >
-                      Hentikan
-                    </Button>
+                  {STEERABLE.includes(t.status) && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button size="sm" variant="primary" onClick={() => openSteer(t)}>Koreksi tugas</Button>
+                      <Button
+                        size="sm"
+                        icon={<Square className="size-3.5" />}
+                        onClick={() => void call<GroupDetail>("group.cancelTask", { groupTaskId: t.id }).then(setDetail).catch(() => undefined)}
+                      >
+                        Hentikan
+                      </Button>
+                    </div>
                   )}
                 </li>
               ))}
@@ -771,61 +1321,200 @@ export function Groups() {
         </>
       ))}
 
-      {tabPanel("kendala", (
-        <>
-          <h3 className="text-base font-semibold text-ink">Papan Kendala</h3>
-          {(detail?.blockers ?? []).length === 0 ? <p className="mt-2 text-sm text-ink-2">Tidak ada kendala tercatat.</p> : (
+      {tabPanel("keputusan", (
+        <div data-grup-decision-inbox>
+          <h3 className="text-base font-semibold text-ink">
+            Inbox Keputusan
+            {decisionCount > 0 && (
+              <span className="ml-2 rounded-full bg-danger px-2 py-0.5 text-xs font-semibold text-white" aria-label={`${decisionCount} keputusan menunggu`}>
+                {decisionCount}
+              </span>
+            )}
+          </h3>
+          <p className="mt-1 text-xs leading-relaxed text-ink-2">
+            Tugas terhambat, menunggu review, dan kendala kritis terkumpul di sini untuk Redy/Juno.
+            Kendala hanya bisa ditandai teratasi dengan bukti; koreksi tugas mengantre ke pemiliknya.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Filter inbox keputusan">
+            {DECISION_FILTERS.map((f) => {
+              const count = f.id === "semua" ? decisions.length : f.id === "kritis" ? decisions.filter((d) => d.critical).length : decisions.filter((d) => d.kind === f.id).length;
+              return (
+                <button key={f.id} type="button" aria-pressed={decisionFilter === f.id} onClick={() => setDecisionFilter(f.id)} className={chipClass(decisionFilter === f.id)}>
+                  {f.label} {count}
+                </button>
+              );
+            })}
+          </div>
+          {filteredDecisions.length === 0 ? (
+            <p className="mt-2 text-sm text-ink-2">
+              {decisionCount === 0 ? "Tidak ada keputusan menunggu. Semua tugas berjalan atau selesai." : "Tidak ada keputusan dengan filter ini."}
+            </p>
+          ) : (
             <ul className="mt-3 flex flex-col gap-2.5">
-              {detail!.blockers.map((b) => (
-                <li key={b.groupTaskId} className="rounded-[14px] bg-surface p-3 shadow-sm">
-                  <p className="text-sm font-semibold text-ink">{b.employeeName}{b.resolvedAt ? " · teratasi" : " · aktif"}</p>
-                  <p className="mt-1 break-words text-sm text-danger-ink">{b.blocker}</p>
-                  <p className="text-xs text-ink-2">Tindak lanjut: {b.followUpOwner ?? "-"}</p>
-                  {b.evidence && <p className="mt-1 text-xs text-ink-2">Bukti: {b.evidence}</p>}
-                  {!b.resolvedAt && (
-                    <Button size="sm" className="mt-2" onClick={() => {
-                      const evidence = window.prompt("Bukti kendala teratasi:");
-                      if (evidence) void call<GroupDetail>("group.resolveBlocker", { groupTaskId: b.groupTaskId, evidence }).then(setDetail).catch(() => undefined);
-                    }}>Tandai Teratasi</Button>
+              {filteredDecisions.map((d) => (
+                <li key={d.key} className="rounded-[14px] bg-surface p-3 shadow-sm">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill tone={d.kind === "review" ? "attention" : "danger"}>{d.kind === "review" ? "Menunggu review" : "Terhambat"}</Pill>
+                    {d.critical && <Pill tone="danger">Kritis</Pill>}
+                    <span className="text-xs text-ink-2">
+                      {d.task.employeeName}{d.task.employeeTaskCode ? ` · ${d.task.employeeTaskCode}` : ""} · {time(d.task.updatedAt)}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 break-words text-sm font-semibold text-ink">{d.title ?? d.task.title}</p>
+                  {d.workItem && (
+                    <button type="button" className="mt-0.5 block break-words text-left text-xs font-medium text-accent-ink underline" onClick={() => selectWork(d.workItem!.id, true)}>
+                      Pekerjaan: {d.workItem.title}
+                    </button>
+                  )}
+                  <p className="mt-1 break-words text-sm text-danger-ink">
+                    {d.detail ?? d.blocker?.blocker ?? d.task.blocker ?? (d.kind === "review" ? "Menunggu vonis reviewer atas hasil/bukti tugas ini." : "Tugas terhambat tanpa rincian kendala.")}
+                  </p>
+                  <p className="mt-1 text-xs text-ink-2">
+                    Tindak lanjut: {d.blocker?.followUpOwner ?? d.task.followUpOwner ?? "Juno/Redy"}
+                  </p>
+                  {lastSteerAt(d.task.id) && (
+                    <p className="mt-1 text-xs font-medium text-ink-2">
+                      Koreksi terakhir {time(lastSteerAt(d.task.id)!)} — {steerStatusLabel(d.task.id)}.
+                    </p>
+                  )}
+                  {(d.blocker || d.decisionId) && (
+                    <div className="mt-2 flex flex-col gap-1.5">
+                      <label className="flex flex-col gap-1 text-xs font-medium text-ink">
+                        Bukti kendala teratasi
+                        <TextInput
+                          value={resolutionEvidence[d.key] ?? ""}
+                          onChange={(e) => setResolutionEvidence((prev) => ({ ...prev, [d.task.id]: e.target.value }))}
+                          placeholder="Contoh: commit/patch + hasil test yang membuktikan kendala selesai"
+                          aria-label={`Bukti resolusi kendala ${d.task.employeeTaskCode ?? d.task.title}`}
+                        />
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={resolvingId === d.key}
+                          disabled={!d.decisionId || !(resolutionEvidence[d.key] ?? "").trim() || resolvingId !== null}
+                          onClick={() => void resolveDecision(d)}
+                        >
+                          Tandai teratasi dengan bukti
+                        </Button>
+                        <Button size="sm" onClick={() => openSteer(d.task)}>Koreksi tugas</Button>
+                      </div>
+                      {!d.decisionId && (
+                        <p className="text-xs text-ink-2">Resolusi menunggu baris keputusan backend (group.resolveDecision); item ini masih turunan lokal.</p>
+                      )}
+                    </div>
+                  )}
+                  {!d.blocker && STEERABLE.includes(d.task.status) && (
+                    <Button size="sm" className="mt-2" onClick={() => openSteer(d.task)}>Koreksi tugas</Button>
                   )}
                 </li>
               ))}
             </ul>
           )}
-        </>
+          {resolvedBlockers.length > 0 && (
+            <>
+              <h4 className="mt-4 text-sm font-semibold text-ink">Riwayat resolusi</h4>
+              <ul className="mt-2 flex flex-col gap-2">
+                {resolvedBlockers.map((b) => (
+                  <li key={b.groupTaskId} className="rounded-[12px] bg-surface p-2.5 text-xs leading-relaxed text-ink-2">
+                    <span className="font-semibold text-ink">{b.employeeName} · teratasi</span> — {b.blocker}
+                    {b.evidence && <span className="block">Bukti: {b.evidence}</span>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
       ))}
 
       {tabPanel("bukti", (
         <>
           <h3 className="text-base font-semibold text-ink">Bukti & Artefak</h3>
-          {(detail?.workItems ?? []).map((w) => (
-            <div key={w.id} className="mt-3 rounded-[14px] bg-surface p-3 shadow-sm">
-              <p className="text-sm font-semibold text-ink">{w.title}</p>
-              <p className="text-xs text-ink-2">Status {w.status} · kriteria: {w.criteria.map((c) => `${w.evidenceKinds.includes(c) ? "✓" : "○"} ${c}`).join(" · ")}</p>
-              {w.status !== "done" && (
-                <Button size="sm" className="mt-2" onClick={() => void call<GroupDetail>("group.completeWorkItem", { workItemId: w.id }).then(setDetail).catch(() => undefined)}>Tandai Pekerjaan Selesai</Button>
+          {selectedWork ? (
+            <>
+              <div className="mt-3 rounded-[14px] bg-surface p-3 shadow-sm">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="min-w-0 text-sm font-semibold text-ink">{selectedWork.title}</p>
+                  <Pill tone={WORK_TONE[selectedWork.status]}>{WORK_LABEL[selectedWork.status]}</Pill>
+                </div>
+                <p className="mt-1 text-xs text-ink-2">
+                  Artefak di tab ini menargetkan work item terpilih. Kriteria: {selectedWork.criteria.map((c) => `${selectedWork.evidenceKinds.includes(c) ? "✓" : "○"} ${c}`).join(" · ")}
+                </p>
+                {selectedWork.status !== "done" && (
+                  <>
+                    <Button
+                      size="sm"
+                      className="mt-2"
+                      disabled={selectedWork.criteria.some((c) => !selectedWork.evidenceKinds.includes(c)) || openDecisionsForWork(selectedWork) > 0}
+                      onClick={() => void call<GroupDetail>("group.completeWorkItem", { workItemId: selectedWork.id }).then(setDetail).catch(() => undefined)}
+                    >
+                      Tandai Pekerjaan Selesai
+                    </Button>
+                    {(selectedWork.criteria.some((c) => !selectedWork.evidenceKinds.includes(c)) || openDecisionsForWork(selectedWork) > 0) && (
+                      <p className="mt-1 text-xs text-ink-2">
+                        Belum bisa Selesai (gate DONE keras patch+test+review+field):{" "}
+                        {selectedWork.criteria.some((c) => !selectedWork.evidenceKinds.includes(c))
+                          ? `bukti ${selectedWork.criteria.filter((c) => !selectedWork.evidenceKinds.includes(c)).join(", ")} belum terhubung`
+                          : "bukti lengkap"}
+                        {openDecisionsForWork(selectedWork) > 0 ? ` · ${openDecisionsForWork(selectedWork)} keputusan masih open` : ""}.
+                      </p>
+                    )}
+                  </>
+                )}
+                <button type="button" className="mt-2 block text-xs font-medium text-accent-ink underline" onClick={() => setTab("pekerjaan")}>
+                  Ganti work item terpilih di tab Pekerjaan
+                </button>
+              </div>
+              <ul className="mt-3 flex flex-col gap-2">
+                {(detail?.artifacts ?? []).filter((a) => a.workItemId === selectedWork.id).map((a) => (
+                  <li key={a.id} className="rounded-[12px] bg-surface p-2.5">
+                    <p className="text-sm font-medium text-ink">[{a.kind}] {a.name}</p>
+                    <p className="text-xs text-ink-2">oleh {a.createdBy} · {time(a.createdAt)}</p>
+                    <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-xs text-ink-2">{a.content}</pre>
+                  </li>
+                ))}
+              </ul>
+              {(detail?.artifacts ?? []).filter((a) => a.workItemId === selectedWork.id).length === 0 && (
+                <p className="mt-2 text-sm text-ink-2">Belum ada artefak untuk work item terpilih.</p>
               )}
-            </div>
-          ))}
-          <ul className="mt-3 flex flex-col gap-2">
-            {(detail?.artifacts ?? []).map((a) => (
-              <li key={a.id} className="rounded-[12px] bg-surface p-2.5">
-                <p className="text-sm font-medium text-ink">[{a.kind}] {a.name}</p>
-                <p className="text-xs text-ink-2">oleh {a.createdBy} · {time(a.createdAt)}</p>
-                <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-xs text-ink-2">{a.content}</pre>
-              </li>
-            ))}
-          </ul>
-          <div className="mt-4 flex flex-col gap-2 border-t border-line pt-3">
-            <TextInput value={artifactName} onChange={(e) => setArtifactName(e.target.value)} placeholder="Nama artefak/patch" />
-            <TextInput value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Jenis: patch/commit/test/screenshot/review/field" />
-            <textarea value={artifactContent} onChange={(e) => setArtifactContent(e.target.value)} rows={4} placeholder="Tempel patch/diff/log/tautan bukti" className="resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
-            <Button size="sm" variant="primary" disabled={!artifactName.trim() || !artifactContent.trim() || !detail} onClick={() => {
-              if (!detail) return;
-              void call<GroupDetail>("group.addArtifact", { id: detail.group.id, name: artifactName, kind: artifactKind, content: artifactContent, workItemId: detail.workItems?.[0]?.id })
-                .then((d) => { setDetail(d); setArtifactName(""); setArtifactContent(""); }).catch(() => undefined);
-            }}>Lampirkan Artefak</Button>
-          </div>
+              {(detail?.artifacts ?? []).some((a) => !a.workItemId) && (
+                <p className="mt-2 text-xs text-ink-2">
+                  {(detail?.artifacts ?? []).filter((a) => !a.workItemId).length} artefak lama belum terhubung ke work item mana pun.
+                </p>
+              )}
+              <div className="mt-4 flex flex-col gap-2 border-t border-line pt-3">
+                <p className="text-xs font-medium text-ink-2">Lampirkan ke: {selectedWork.title}</p>
+                <TextInput value={artifactName} onChange={(e) => setArtifactName(e.target.value)} placeholder="Nama artefak/patch" aria-label="Nama artefak" />
+                <TextInput value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Jenis: patch/commit/test/screenshot/review/field" aria-label="Jenis artefak" />
+                <textarea value={artifactContent} onChange={(e) => setArtifactContent(e.target.value)} rows={4} placeholder="Tempel patch/diff/log/tautan bukti" aria-label="Isi artefak" className="resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={artifactSending}
+                  disabled={!artifactName.trim() || !artifactContent.trim() || !detail || artifactSending}
+                  onClick={() => {
+                    if (!detail || artifactSending) return;
+                    setArtifactSending(true);
+                    void call<GroupDetail>("group.addArtifact", {
+                      id: detail.group.id,
+                      name: artifactName,
+                      kind: artifactKind,
+                      content: artifactContent,
+                      workItemId: selectedWork.id,
+                    })
+                      .then((d) => { setDetail(d); setArtifactName(""); setArtifactContent(""); })
+                      .catch(() => undefined)
+                      .finally(() => setArtifactSending(false));
+                  }}
+                >
+                  Lampirkan Artefak
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p className="mt-2 text-sm text-ink-2">Belum ada work item terpilih. Buat pekerjaan dari composer timeline dulu, lalu lampirkan artefaknya di sini.</p>
+          )}
         </>
       ))}
 
@@ -869,6 +1558,8 @@ export function Groups() {
             <li>Juno mandor mengoordinasikan dan memverifikasi; tim menyelesaikan bagian masing-masing.</li>
             <li>Status: Prioritas → CLAIM → Bekerja → Terhambat/Menunggu review → DONE/Gagal.</li>
             <li>Selesai berarti masalah inti tertuntaskan, bukti/test ada, review bila relevan, risiko sisa dicatat.</li>
+            <li>Work item adalah pusat pekerjaan; keputusan/kendala kritis masuk inbox Keputusan untuk Redy/Juno.</li>
+            <li>Koreksi tugas (group.steerTask) mengantre FIFO untuk claim/working, follow-up langsung untuk blocked/review, ditolak untuk status akhir/grup beku, tanpa tugas duplikat; keputusan diselesaikan lewat group.resolveDecision; artefak menargetkan work item terpilih.</li>
           </ul>
         </>
       ))}
@@ -993,6 +1684,11 @@ export function Groups() {
                     onClick={toggleInspector}
                   >
                     Panel
+                    {decisionCount > 0 && (
+                      <span className="rounded-full bg-danger px-1.5 text-xs font-semibold text-white" aria-label={`${decisionCount} keputusan menunggu`}>
+                        {decisionCount}
+                      </span>
+                    )}
                   </Button>
                 </header>
 

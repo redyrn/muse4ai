@@ -113,8 +113,8 @@ describe("P0 Grup Chat UI/UX", () => {
 });
 
 describe("Tab Panel Grup beta.13", () => {
-  it("semua 7 tab wrap terlihat, tidak terpotong scroll horizontal tersembunyi", () => {
-    for (const label of ["Ringkasan", "SWARM", "Tugas", "Kendala", "Bukti", "Anggota", "Aturan"]) {
+  it("semua 8 tab wrap terlihat, tidak terpotong scroll horizontal tersembunyi", () => {
+    for (const label of ["Ringkasan", "Pekerjaan", "SWARM", "Tugas", "Keputusan", "Bukti", "Anggota", "Aturan"]) {
       expect(src).toContain(`label: "${label}"`);
     }
     expect(src).toContain("data-grup-tabs");
@@ -133,5 +133,98 @@ describe("Papan SWARM beta.12", () => {
     expect(src).toContain("Sub-agen ${shortMemberName(m)}");
     expect(src).toContain("sub.evidence");
     expect(src).toContain("line-clamp-3");
+  });
+});
+
+describe("Fase 1 work item + inbox keputusan + steer (inspirasi Multica clean-room)", () => {
+  it("tab Pekerjaan + Keputusan menggantikan Kendala, badge keputusan di tab dan tombol Panel", () => {
+    for (const label of ["Ringkasan", "Pekerjaan", "SWARM", "Tugas", "Keputusan", "Bukti", "Anggota", "Aturan"]) {
+      expect(src).toContain(`label: "${label}"`);
+    }
+    expect(src).not.toContain('label: "Kendala"');
+    expect(src).not.toContain('tabPanel("kendala"');
+    expect(src).toContain('t.id === "keputusan" && decisionCount > 0');
+    expect(src).toContain("keputusan menunggu");
+    // SWARM tidak diubah: papan + mode existing tetap ada.
+    expect(src).toContain("Papan SWARM");
+    expect(src).toContain('tabPanel("swarm"');
+  });
+
+  it("papan/detail work item terpilih: filter, tujuan, pemilik, run, keputusan, artefak, kriteria bukti", () => {
+    expect(src).toContain("data-grup-work-board");
+    expect(src).toContain("Papan Pekerjaan");
+    expect(src).toContain('aria-label="Filter status pekerjaan"');
+    expect(src).toContain("selectedWork");
+    expect(src).toContain("aria-pressed={selectedWork?.id === w.id}");
+    for (const heading of ["Tujuan", "Pemilik", "Run / tugas", "Keputusan & kendala", "Artefak & bukti", "Kriteria selesai"]) {
+      expect(src).toContain(heading);
+    }
+    expect(src).toContain("ownersForWork");
+    expect(src).toContain("tasksForWork");
+    expect(src).toContain("evidenceKinds.includes(c)");
+    // Timeline tetap dominan: inspector tetap 280px, timeline flex-1.
+    expect(src).toContain("w-[280px]");
+    expect(src).toContain("data-grup-timeline");
+  });
+
+  it("inbox keputusan: filter terhambat/review/kritis, resolusi hanya dengan bukti, riwayat resolusi", () => {
+    expect(src).toContain("data-grup-decision-inbox");
+    expect(src).toContain("Inbox Keputusan");
+    expect(src).toContain('aria-label="Filter inbox keputusan"');
+    for (const label of ["Terhambat", "Review", "Kritis"]) expect(src).toContain(`label: "${label}"`);
+    expect(src).toContain("Bukti kendala teratasi");
+    expect(src).toContain("Tandai teratasi dengan bukti");
+    expect(src).toContain('"group.resolveDecision"');
+    expect(src).toContain("decisionId: item.decisionId");
+    expect(src).not.toContain('"group.resolveBlocker"');
+    expect(src).not.toContain('"group.decide"');
+    expect(src).not.toContain('"group.decideDecision"');
+    expect(src).toContain("Riwayat resolusi");
+    expect(src).not.toContain('window.prompt("Bukti kendala teratasi:")');
+  });
+
+  it("composer Koreksi tugas dari kartu tugas + keputusan: antre jujur, anti-double-click, terikat tugas asal", () => {
+    expect(src).toContain("data-grup-steer-composer");
+    expect(src).toContain("Koreksi tugas");
+    expect(src).toContain("openSteer(t)");
+    expect(src).toContain("openSteer(d.task)");
+    // Penjelasan antre yang jujur: tidak menginterupsi run, terantre != sudah diterapkan.
+    expect(src).toContain("mengantre FIFO dan terkirim tepat sekali");
+    expect(src).toContain("tanpa membuat tugas/pekerjaan duplikat");
+    expect(src).toContain("tanpa menginterupsi run di tengah jalan");
+    expect(src).toContain("bukan berarti koreksi sudah diterapkan");
+    // IPC tunggal kanonis + clientRequestId idempoten stabil saat retry, tanpa tugas duplikat.
+    expect(src).toContain('"group.steerTask"');
+    expect(src).not.toContain('"group.steerRun"');
+    expect(src).not.toContain('kind: "steer"');
+    expect(src).toContain("clientRequestId: steerRequestIdRef.current");
+    expect(src).toContain("steerRequestIdRef.current = requestId()");
+    expect(src).toContain("groupTaskId: steerTarget.groupTaskId");
+    expect(src).toContain("steerSendingRef");
+    expect(src).toContain("disabled={!steerText.trim() || steerSending}");
+    expect(src).toContain("Koreksi terakhir");
+    // Aturan status kanonis: FIFO claim/working, follow-up blocked/review, tolak akhir/beku.
+    expect(src).toContain("antre FIFO");
+    expect(src).toContain("follow-up langsung");
+    expect(src).toContain("detail.group.frozenAt || !STEERABLE.includes(steerTarget.status)");
+  });
+
+  it("kontrak kanonis: owner/openDecisionCount, setWorkItemOwner, gate DONE tanpa keputusan open", () => {
+    expect(src).toContain("ownerEmployeeId");
+    expect(src).toContain("ownerName");
+    expect(src).toContain("openDecisionCount");
+    expect(src).toContain('"group.setWorkItemOwner"');
+    expect(src).toContain("keputusan open {openDecisionsForWork(w)}");
+    expect(src).toContain("openDecisionsForWork(selectedWork) > 0");
+    expect(src).toContain("gate DONE keras patch+test+review+field");
+    expect(src).toContain("feat/multica-fase1-work-inbox-steer");
+  });
+
+  it("artefak menargetkan work item terpilih, bukan work item pertama", () => {
+    expect(src).toContain("workItemId: selectedWork.id");
+    expect(src).not.toContain("workItemId: detail.workItems?.[0]?.id");
+    expect(src).toContain("Lampirkan ke: {selectedWork.title}");
+    expect(src).toContain("a.workItemId === selectedWork.id");
+    expect(src).toContain("artifactSending");
   });
 });
