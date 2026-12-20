@@ -5,6 +5,10 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.13 — 2026-12-20
+
+- Grup panel tabs fix: all seven inspector tabs wrap into visible rows instead of being cut off in a hidden horizontal scroll, so Ringkasan, SWARM, Tugas, Kendala, Bukti, Anggota, and Aturan are all clickable at any panel width.
+
 ## 2.1.1-beta.12 — 2026-12-20
 
 - SWARM board fix: wider inspector on the SWARM tab, collapsible per-head cards with short names and clear quota/status, subagent status rises from head-reply evidence (dispatched/done + marker, blocked runtime) instead of staying on waiting-for-runtime, and Resume no longer revives a frozen SWARM run.

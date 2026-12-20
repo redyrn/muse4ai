@@ -112,6 +112,18 @@ describe("P0 Grup Chat UI/UX", () => {
   });
 });
 
+describe("Tab Panel Grup beta.13", () => {
+  it("semua 7 tab wrap terlihat, tidak terpotong scroll horizontal tersembunyi", () => {
+    for (const label of ["Ringkasan", "SWARM", "Tugas", "Kendala", "Bukti", "Anggota", "Aturan"]) {
+      expect(src).toContain(`label: "${label}"`);
+    }
+    expect(src).toContain("data-grup-tabs");
+    expect(src).toContain("flex flex-wrap gap-1 rounded-2xl");
+    expect(src).toContain("basis-[30%]");
+    expect(src).not.toContain('aria-label="Isi panel grup" data-grup-tabs className="grup-chip-row');
+  });
+});
+
 describe("Papan SWARM beta.12", () => {
   it("panel SWARM lebih lebar, kartu kepala dapat dilipat, bukti status tampil", () => {
     expect(src).toContain('tab === "swarm"');

@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.13",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Grup panel tabs fix: all seven inspector tabs wrap into visible rows instead of being cut off in a hidden horizontal scroll, so Ringkasan, SWARM, Tugas, Kendala, Bukti, Anggota, and Aturan are all clickable at any panel width.",
+      "vi": "Panel Grup: semua tujuh tab terlihat dan dapat diklik, tidak lagi terpotong scroll horizontal tersembunyi.",
+      "zh": "Grup panel tabs fix: all seven tabs wrap and stay clickable.",
+      "ja": "Grup panel tabs fix: all seven tabs wrap and stay clickable."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.12",
   "date": "2026-12-20",
   "bytes": null,

@@ -557,7 +557,7 @@ export function Groups() {
           <X className="size-4" aria-hidden />
         </IconButton>
       </div>
-      <div role="tablist" aria-label="Isi panel grup" className="grup-chip-row mx-3 mt-2 flex overflow-x-auto rounded-full bg-ink/5 p-1">
+      <div role="tablist" aria-label="Isi panel grup" data-grup-tabs className="mx-3 mt-2 flex flex-wrap gap-1 rounded-2xl bg-ink/5 p-1">
         {INSPECTOR_TABS.map((t, i) => (
           <button
             key={t.id}
@@ -571,7 +571,7 @@ export function Groups() {
             onClick={() => setTab(t.id)}
             onKeyDown={(e) => onTabKeyDown(e, i)}
             className={cx(
-              "shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-sm",
+              "min-w-0 flex-1 basis-[30%] whitespace-nowrap rounded-full px-1.5 py-1.5 text-xs",
               tab === t.id ? "bg-surface font-semibold text-ink shadow-sm" : "font-medium text-ink-2 hover:text-ink",
             )}
           >
