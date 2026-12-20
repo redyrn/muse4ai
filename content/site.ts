@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.12",
+  "date": "2026-12-20",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "SWARM board fix: wider inspector on the SWARM tab, collapsible per-head cards with short names and clear quota/status, subagent status rises from head-reply evidence (dispatched/done + marker, blocked runtime) instead of staying on waiting-for-runtime, and Resume no longer revives a frozen SWARM run.",
+      "vi": "SWARM: papan lebih lega, kartu kepala dapat dilipat, status sub-agen naik dari bukti balasan kepala, Resume tidak menghidupkan SWARM lama.",
+      "zh": "SWARM board fix: wider panel, collapsible head cards, evidence-based subagent status.",
+      "ja": "SWARM board fix: wider panel, collapsible head cards, evidence-based subagent status."
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.11",
   "date": "2026-12-20",
   "bytes": null,

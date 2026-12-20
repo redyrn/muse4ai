@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, readSchemaVersion, SCHEMA_VERSION } from "../src/main/db";
 import { GroupService, type GroupStaff } from "../src/main/groups";
 import { Repo } from "../src/main/repo";
-import { parseDeclaredSubagents, parseSwarmCommand, SWARM_MODES, validateSwarmQuota } from "../src/shared/swarm";
+import { parseDeclaredSubagents, parseSubagentEvidence, parseSwarmCommand, SWARM_MODES, validateSwarmQuota } from "../src/shared/swarm";
 import type { EmployeeView, Task } from "../src/shared/employee/types";
 import { sqlite } from "./helpers";
 
@@ -166,6 +166,57 @@ describe("SWARM fondasi beta.11", () => {
     expect(frozen.swarm?.subagents.every((x) => x.status === "dibekukan")).toBe(true);
     expect(frozen.tasks.filter((t) => t.status === "claim")).toHaveLength(0);
     expect(() => svc.swarm(created.group.id, "lagi", "aman", false)).toThrow(/dibekukan/);
+    // Resume grup tidak menghidupkan run/sub-agen SWARM lama.
+    const resumed = svc.resume(created.group.id);
+    expect(resumed.group.frozenAt).toBeNull();
+    expect(resumed.swarm?.run?.status).toBe("frozen");
+    expect(resumed.swarm?.subagents.every((x) => x.status === "dibekukan")).toBe(true);
+    h.db.close();
+  });
+});
+
+describe("SWARM status bukti beta.12", () => {
+  it("parser bukti: SUBAGEN-STATUS, dispatched lapangan, marker selesai, BLOCKED runtime", () => {
+    expect(parseSubagentEvidence([
+      "SUBAGEN-STATUS: UI-1 | dispatched | mulai audit",
+      "SUBAGEN-STATUS: UI-1 | selesai | marker SWARM-UI1-OK",
+      "Merlin-QA-Bukti dispatched paralel, hasil belum kembali",
+      "BLOCKED: runtime sub-agen belum terbukti",
+    ].join("\n"), ["UI-1", "Merlin-QA-Bukti"])).toEqual(expect.arrayContaining([
+      { name: "UI-1", status: "selesai", evidence: "marker SWARM-UI1-OK" },
+      expect.objectContaining({ name: "Merlin-QA-Bukti", status: "berjalan" }),
+      expect.objectContaining({ name: "*", status: "terhambat" }),
+    ]));
+    expect(parseSubagentEvidence("DONE tanpa menyebut sub-agen", ["UI-1"])).toEqual([]);
+  });
+
+  it("bukti selesai mengalahkan Menunggu runtime dan tetap Selesai setelah Bekukan; dispatched = Berjalan", () => {
+    const h = openGroupStore();
+    const svc = h.make();
+    const created = svc.create({ name: "Tim Muse Redy", employeeIds: EMPLOYEES.map((e) => e.id) });
+    svc.send(created.group.id, "SWARM aman: uji status bukti", "req-swarm-12");
+    const junoTask = [...h.fake.tasks.values()].find((t) => t.employeeName === "Juno")!;
+    junoTask.state = "done";
+    h.fake.answers.set(junoTask.code, [
+      "CLAIM Juno kepala swarm",
+      "SUBAGEN: Juno-S1 | cek satu | marker",
+      "SUBAGEN: Juno-S2 | cek dua | marker",
+      "SUBAGEN-STATUS: Juno-S1 | selesai | marker SWARM-S1-OK",
+      "Juno-S2 dispatched paralel",
+      "DONE marker MUSE4AI-SWARM-BETA12-JUNO",
+    ].join("\n"));
+    svc.syncTaskSeq(junoTask.seq);
+    const detail = svc.detail(created.group.id);
+    const junoSubs = detail.swarm!.subagents.filter((x) => x.ownerName === "Juno");
+    expect(junoSubs.map((x) => [x.name, x.status])).toEqual([
+      ["Juno-S1", "selesai"], ["Juno-S2", "berjalan"], ["Juno-S3", "direncanakan"],
+    ]);
+    expect(junoSubs[0].evidence).toContain("SWARM-S1-OK");
+    expect(detail.swarm?.runtimeProven).toBe(true);
+    const frozen = svc.swarmFreeze(created.group.id);
+    const frozenJuno = frozen.swarm!.subagents.filter((x) => x.ownerName === "Juno");
+    expect(frozenJuno.map((x) => x.status)).toEqual(["selesai", "dibekukan", "dibekukan"]);
+    expect(frozen.tasks.filter((t) => ["claim", "working"].includes(t.status))).toHaveLength(0);
     h.db.close();
   });
 });

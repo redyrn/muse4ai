@@ -111,3 +111,15 @@ describe("P0 Grup Chat UI/UX", () => {
     expect(src).not.toContain("sessionStorage");
   });
 });
+
+describe("Papan SWARM beta.12", () => {
+  it("panel SWARM lebih lebar, kartu kepala dapat dilipat, bukti status tampil", () => {
+    expect(src).toContain('tab === "swarm"');
+    expect(src).toContain("w-[360px]");
+    expect(src).toContain("w-[min(420px,94vw)]");
+    expect(src).toContain("<details");
+    expect(src).toContain("Sub-agen ${shortMemberName(m)}");
+    expect(src).toContain("sub.evidence");
+    expect(src).toContain("line-clamp-3");
+  });
+});

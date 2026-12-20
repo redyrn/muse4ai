@@ -535,8 +535,12 @@ export function Groups() {
       className={cx(
         "flex min-h-0 flex-col rounded-lg",
         inDrawer
-          ? "grup-drawer glass-strong fixed inset-y-3 right-3 z-50 w-[min(340px,92vw)]"
-          : "glass-card w-[280px] shrink-0",
+          ? tab === "swarm"
+            ? "grup-drawer glass-strong fixed inset-y-3 right-3 z-50 w-[min(420px,94vw)]"
+            : "grup-drawer glass-strong fixed inset-y-3 right-3 z-50 w-[min(340px,92vw)]"
+          : tab === "swarm"
+            ? "glass-card w-[360px] shrink-0"
+            : "glass-card w-[280px] shrink-0",
       )}
     >
       <div className="flex items-center justify-between gap-2 px-4 pb-0 pt-3">
@@ -622,14 +626,16 @@ export function Groups() {
       {tabPanel("swarm", (
         <>
           <h3 className="text-base font-semibold text-ink">Papan SWARM</h3>
-          <p className="mt-1 text-xs text-ink-2">
+          <p className="mt-1 text-xs leading-relaxed text-ink-2">
             Lima employee = kepala swarm, sub-agen terdaftar per kepala, Otak Bersama folder SWARM Vault Proyek Redy.
-            Runtime paralel employee <strong>belum terbukti</strong> — status Menunggu runtime, bukan klaim paralel nyata.
+            {detail?.swarm?.runtimeProven
+              ? " Status naik dari bukti balasan kepala (dispatched/selesai + marker)."
+              : " Runtime paralel employee belum terbukti — Menunggu runtime sampai ada bukti dispatched/selesai."}
           </p>
-          <div className="mt-3 flex gap-1.5" role="group" aria-label="Mode SWARM">
+          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Mode SWARM">
             {(Object.keys(SWARM_MODES) as SwarmMode[]).map((m) => (
               <button key={m} type="button" aria-pressed={swarmMode === m} onClick={() => setSwarmMode(m)}
-                className={cx("flex-1 rounded-full px-2 py-1.5 text-xs font-medium", swarmMode === m ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink")}>
+                className={cx("min-w-0 flex-1 whitespace-nowrap rounded-full px-2 py-1.5 text-xs font-medium", swarmMode === m ? "bg-ink text-on-ink" : "bg-ink/5 text-ink-2 hover:text-ink")}>
                 {SWARM_MODES[m].label} {SWARM_MODES[m].perEmployee}·{SWARM_MODES[m].total}
               </button>
             ))}
@@ -637,7 +643,7 @@ export function Groups() {
           <textarea value={swarmGoal} onChange={(e) => setSwarmGoal(e.target.value)} rows={3}
             placeholder="Tujuan SWARM dari Redy…" aria-label="Tujuan SWARM"
             className="mt-2 w-full resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
-          <div className="mt-2 flex gap-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             <Button size="sm" variant="primary" disabled={!detail || !swarmGoal.trim() || !!detail.group.frozenAt} onClick={() => {
               if (!detail) return;
               if (swarmMode === "besar" && !window.confirm("Mode SWARM Besar: 8 sub-agen/employee, total maks 40. Hanya atas perintah eksplisit Redy. Lanjutkan?")) return;
@@ -653,44 +659,66 @@ export function Groups() {
           </div>
           {detail?.swarm?.run ? (
             <>
-              <p className="mt-3 text-xs text-ink-2">
-                Run Mode {SWARM_MODES[detail.swarm.run.mode].label} · {detail.swarm.run.status} · kuota {detail.swarm.run.perEmployeeQuota}/kepala, total maks {detail.swarm.run.totalQuota}
-                {" "}· terdaftar {detail.swarm.subagents.length} sub-agen
+              <p className="mt-3 text-xs leading-relaxed text-ink-2">
+                Run Mode {SWARM_MODES[detail.swarm.run.mode].label} · {detail.swarm.run.status === "running" ? "Berjalan" : detail.swarm.run.status === "frozen" ? "Dibekukan" : detail.swarm.run.status}
+                {" "}· kuota {detail.swarm.run.perEmployeeQuota}/kepala, total maks {detail.swarm.run.totalQuota}
+                {" "}· {detail.swarm.subagents.filter((x) => x.status === "selesai").length} selesai
+                {" "}· {detail.swarm.subagents.filter((x) => x.status === "berjalan").length} berjalan
+                {" "}· {detail.swarm.subagents.length} terdaftar
               </p>
-              <p className="mt-1 break-words text-sm text-ink">{detail.swarm.run.goal}</p>
-              <ul className="mt-3 flex flex-col gap-2.5">
+              <p className="mt-1 line-clamp-3 break-words text-sm text-ink" title={detail.swarm.run.goal}>{detail.swarm.run.goal}</p>
+              <ul className="mt-3 flex flex-col gap-2">
                 {detail.members.map((m) => {
                   const subs = detail.swarm!.subagents.filter((x) => x.ownerEmployeeId === m.employeeId);
                   const headTasks = detail.tasks.filter((t) => t.employeeId === m.employeeId && t.workItemId === detail.swarm!.run!.workItemId);
                   const headBlockers = (detail.blockers ?? []).filter((b) => !b.resolvedAt && headTasks.some((t) => t.id === b.groupTaskId));
                   const headArtifacts = (detail.artifacts ?? []).filter((a) => a.workItemId === detail.swarm!.run!.workItemId && headTasks.some((t) => t.id === a.groupTaskId));
+                  const done = subs.filter((x) => x.status === "selesai").length;
+                  const running = subs.filter((x) => x.status === "berjalan").length;
+                  const blocked = subs.filter((x) => x.status === "terhambat").length;
                   return (
-                    <li key={m.employeeId} className="rounded-[14px] bg-surface p-3 shadow-sm">
-                      <div className="flex items-center gap-2">
-                        <EmployeeAvatar avatar={m.avatar} size={24} />
-                        <span className="text-sm font-semibold text-ink">{shortMemberName(m)}</span>
-                        <Pill tone="accent">Kepala swarm</Pill>
-                        <span className="ml-auto text-xs text-ink-2">{subs.length}/{detail.swarm!.run!.perEmployeeQuota} sub-agen</span>
-                      </div>
-                      <p className="mt-1 text-xs text-ink-2">
-                        Tugas kepala: {headTasks.length ? headTasks.map((t) => `${t.employeeTaskCode ?? ""} ${GROUP_TASK_LABEL[t.status]}`).join(", ") : "belum ada"}
-                        {" "}· kendala aktif {headBlockers.length} · bukti {headArtifacts.length}
-                      </p>
-                      <ul className="mt-2 flex flex-col gap-1.5">
-                        {subs.map((sub) => (
-                          <li key={sub.id} className="rounded-[10px] bg-ink/5 px-2.5 py-1.5">
-                            <span className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-ink">
-                              {sub.name}
-                              <Pill tone={sub.status === "selesai" ? "ok" : sub.status === "terhambat" || sub.status === "gagal" ? "danger" : sub.status === "dibekukan" ? "neutral" : "attention"}>
-                                {SWARM_SUBAGENT_LABEL[sub.status]}
-                              </Pill>
-                              {sub.borrowedFromEmployeeId && <span className="font-normal text-ink-2">kuota pinjaman</span>}
+                    <li key={m.employeeId}>
+                      <details className="group rounded-[14px] bg-surface shadow-sm" open={running > 0 || blocked > 0}>
+                        <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 [&::-webkit-details-marker]:hidden"
+                          aria-label={`Sub-agen ${shortMemberName(m)}`}>
+                          <EmployeeAvatar avatar={m.avatar} size={24} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold text-ink">{shortMemberName(m)}</span>
+                            <span className="block truncate text-xs text-ink-2">
+                              {done} selesai · {running} berjalan{blocked ? ` · ${blocked} terhambat` : ""} · kendala {headBlockers.length} · bukti {headArtifacts.length}
                             </span>
-                            <span className="block break-words text-xs text-ink-2">{sub.purpose}{sub.requiredEvidence ? ` · bukti wajib: ${sub.requiredEvidence}` : ""}</span>
-                          </li>
-                        ))}
-                        {subs.length === 0 && <li className="text-xs text-ink-2">Belum ada sub-agen terdaftar.</li>}
-                      </ul>
+                          </span>
+                          <Pill tone={done === subs.length && subs.length > 0 ? "ok" : blocked ? "danger" : running ? "accent" : "neutral"}>
+                            {subs.length}/{detail.swarm!.run!.perEmployeeQuota}
+                          </Pill>
+                          <span aria-hidden className="text-xs text-ink-2 transition-transform group-open:rotate-90">›</span>
+                        </summary>
+                        <div className="px-3 pb-3">
+                          <p className="text-xs text-ink-2">
+                            Tugas kepala: {headTasks.length ? headTasks.map((t) => `${t.employeeTaskCode ?? ""} ${GROUP_TASK_LABEL[t.status]}`).join(", ") : "belum ada"}
+                          </p>
+                          <ul className="mt-2 flex flex-col gap-1.5">
+                            {subs.map((sub) => (
+                              <li key={sub.id} className="min-w-0 rounded-[10px] bg-ink/5 px-2.5 py-2">
+                                <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                                  <span className="min-w-0 break-words text-xs font-semibold text-ink">{sub.name}</span>
+                                  <Pill tone={sub.status === "selesai" ? "ok" : sub.status === "terhambat" || sub.status === "gagal" ? "danger" : sub.status === "dibekukan" || sub.status === "direncanakan" ? "neutral" : "attention"}>
+                                    {SWARM_SUBAGENT_LABEL[sub.status]}
+                                  </Pill>
+                                  {sub.borrowedFromEmployeeId && <span className="text-xs text-ink-2">kuota pinjaman</span>}
+                                </span>
+                                <span className="mt-0.5 block break-words text-xs leading-relaxed text-ink-2">
+                                  {sub.purpose}{sub.requiredEvidence ? ` · bukti wajib: ${sub.requiredEvidence}` : ""}
+                                </span>
+                                {sub.evidence && (
+                                  <span className="mt-0.5 block break-words text-xs leading-relaxed text-ink-2">Bukti: {sub.evidence}</span>
+                                )}
+                              </li>
+                            ))}
+                            {subs.length === 0 && <li className="text-xs text-ink-2">Belum ada sub-agen terdaftar.</li>}
+                          </ul>
+                        </div>
+                      </details>
                     </li>
                   );
                 })}

@@ -52,6 +52,8 @@ export interface SwarmSubagent {
   requiredEvidence: string;
   status: SwarmSubagentStatus;
   borrowedFromEmployeeId: string | null;
+  /** Bukti terakhir dari balasan kepala (marker/hasil), kosong bila belum ada. */
+  evidence: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -124,6 +126,49 @@ export function parseDeclaredSubagents(text: string): DeclaredSubagent[] {
   return out;
 }
 
+export interface SubagentEvidence {
+  /** Nama sub-agen, atau "*" untuk kendala runtime yang berlaku ke semua sub-agen kepala itu. */
+  name: string;
+  status: "berjalan" | "selesai" | "terhambat";
+  evidence: string;
+}
+
+/**
+ * Bukti status sub-agen dari balasan kepala swarm. Jalur utama terstruktur:
+ * `SUBAGEN-STATUS: nama | dispatched|selesai|terhambat | bukti/marker`.
+ * Jalur lapangan (balasan bebas beta.11): baris yang menyebut nama sub-agen
+ * bersama kata selesai/done/marker -OK = selesai; dispatched = berjalan;
+ * `BLOCKED: ... runtime ...` = terhambat untuk semua sub-agen kepala itu.
+ * Tanpa bukti seperti ini status tetap Menunggu runtime — tidak dikarang.
+ */
+export function parseSubagentEvidence(text: string, knownNames: readonly string[] = []): SubagentEvidence[] {
+  const out: SubagentEvidence[] = [];
+  const push = (name: string, status: SubagentEvidence["status"], evidence: string) => {
+    const ev = evidence.trim().slice(0, 300);
+    const prior = out.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+    const rank = { terhambat: 1, berjalan: 2, selesai: 3 } as const;
+    if (prior >= 0 && rank[out[prior].status] >= rank[status]) return;
+    if (prior >= 0) out.splice(prior, 1);
+    out.push({ name, status, evidence: ev });
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*SUBAGEN-STATUS\s*:\s*([^|]+?)\s*\|\s*(dispatched|berjalan|selesai|done|terhambat|blocked)\s*(?:\|\s*(.+?)\s*)?$/i.exec(line);
+    if (m) {
+      const raw = m[2].toLowerCase();
+      push(m[1].trim(), raw === "selesai" || raw === "done" ? "selesai" : raw === "terhambat" || raw === "blocked" ? "terhambat" : "berjalan", m[3] ?? line);
+      continue;
+    }
+    if (/^\s*BLOCKED\s*:.*runtime/i.test(line)) { push("*", "terhambat", line); continue; }
+    for (const name of knownNames) {
+      if (!name || !line.toLowerCase().includes(name.toLowerCase())) continue;
+      if (/\b(selesai|done)\b|marker[^\n]*-OK\b|-OK\b/i.test(line)) push(name, "selesai", line);
+      else if (/\b(dispatched|berjalan|bekerja paralel)\b/i.test(line)) push(name, "berjalan", line);
+      else if (/\b(terhambat|blocked|gagal)\b/i.test(line)) push(name, "terhambat", line);
+    }
+  }
+  return out;
+}
+
 /** Instruksi tugas kepala swarm: baca Otak Bersama, bagi maks kuota, laporkan terstruktur. */
 export function swarmHeadInstruction(input: {
   goal: string;
@@ -139,6 +184,7 @@ export function swarmHeadInstruction(input: {
     "- Baca Otak Bersama Obsidian (folder SWARM di Vault Proyek Redy): Aturan SWARM, Kontrak Pekerjaan, Papan Pembagian Sub-Agen. Kalau chat dan Otak Bersama berbeda, Otak Bersama yang terakhir disetujui Redy/Juno yang berlaku.",
     `- Bagi bagianmu menjadi maks ${spec.perEmployee} sub-agen sementara. Kuota adalah hak maksimum, bukan kewajiban; kuota menganggur boleh dipinjam swarm lain lewat papan pembagian tanpa melewati total ${spec.total}.`,
     "- Daftarkan setiap sub-agen di balasanmu, satu baris persis: `SUBAGEN: nama | tujuan spesifik | bukti wajib`. Tanpa baris itu sub-agen dianggap tidak terdaftar.",
+    "- Laporkan status tiap sub-agen dengan baris persis: `SUBAGEN-STATUS: nama | dispatched|selesai|terhambat | bukti/marker`. Status di Papan SWARM hanya naik dari baris bukti ini — selesai tanpa marker/bukti tidak dihitung.",
     "- Laporkan CLAIM di awal, kendala dengan `BLOCKED: kendala; dampak; bukti; bantuan`, dan DONE hanya dengan bukti nyata (commit/test/screenshot/artefak).",
     "- Pembagian berdasarkan kebutuhan di Otak Bersama, bukan terkunci label role; pemilik hasil dan pemeriksanya wajib jelas. Hasil swarm-mu diperiksa silang employee lain sebelum Juno mengintegrasikan.",
     "- Satu file hanya dipegang satu swarm pada satu waktu. Jangan menulis token/cookie/password/API key di chat, artefak, atau Otak Bersama.",

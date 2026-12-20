@@ -22,7 +22,7 @@ import {
   type GroupWorkItem,
 } from "../shared/groups";
 import {
-  isSwarmMode, parseDeclaredSubagents, parseSwarmCommand, SWARM_MODES, swarmHeadInstruction,
+  isSwarmMode, parseDeclaredSubagents, parseSubagentEvidence, parseSwarmCommand, SWARM_MODES, swarmHeadInstruction,
   validateSwarmQuota, type SwarmMode, type SwarmRun, type SwarmState, type SwarmSubagent,
 } from "../shared/swarm";
 import type { EmployeeView, Task } from "../shared/employee/types";
@@ -100,6 +100,8 @@ export class GroupService {
         required_evidence TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'direncanakan',
         borrowed_from_employee_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
       this.db.exec("CREATE INDEX IF NOT EXISTS chat_group_swarm_subagents_run ON chat_group_swarm_subagents(run_id)");
+      const scols = new Set((this.db.prepare("PRAGMA table_info(chat_group_swarm_subagents)").all() as Row[]).map((r) => String(r.name)));
+      if (scols.size && !scols.has("evidence")) this.db.exec("ALTER TABLE chat_group_swarm_subagents ADD COLUMN evidence TEXT NOT NULL DEFAULT ''");
       this.db.exec(`CREATE TABLE IF NOT EXISTS chat_group_artifacts(
         id TEXT PRIMARY KEY, group_id TEXT NOT NULL, work_item_id TEXT, group_task_id TEXT,
         name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'report', content TEXT NOT NULL,
@@ -486,9 +488,8 @@ export class GroupService {
       this.db.prepare("UPDATE chat_groups SET frozen_at=NULL WHERE id=?").run(groupId);
       this.db.prepare("UPDATE chat_group_work_items SET status='running', updated_at=?, rev=? WHERE group_id=? AND status='frozen'")
         .run(now, this.repo.nextRev(), groupId);
-      try {
-        this.db.prepare("UPDATE chat_group_swarm_runs SET status='running', frozen_at=NULL, updated_at=? WHERE group_id=? AND status='frozen'").run(now, groupId);
-      } catch { /* swarm tables appear with ensureHandoffColumns */ }
+      // Resume grup TIDAK menghidupkan run/sub-agen SWARM lama yang dibekukan:
+      // kepala sudah dibatalkan, run tetap frozen; SWARM baru membuat run baru.
       this.insertMessage(groupId, "system", null, "Sistem", "Grup dilanjutkan (resume) — tugas baru diterima lagi; tugas lama yang dibatalkan tidak dihidupkan.", null, null, now);
       this.touch(groupId, now);
     });
@@ -721,9 +722,30 @@ export class GroupService {
         ownerName: String(r.owner_name), name: String(r.name), purpose: String(r.purpose ?? ""),
         allowedFiles: String(r.allowed_files ?? ""), requiredEvidence: String(r.required_evidence ?? ""),
         status: String(r.status) as SwarmSubagent["status"], borrowedFromEmployeeId: S(r.borrowed_from_employee_id),
+        evidence: String(r.evidence ?? ""),
         createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
       }));
-      return { run, subagents, runtimeProven: false };
+      // Derivasi jujur dari balasan kepala yang sudah tersimpan (termasuk run beta.11
+      // yang dibekukan sebelum status sempat naik): bukti selesai mengalahkan
+      // Menunggu runtime/Dibekukan, dispatched mengalahkan Menunggu runtime.
+      if (run.workItemId) {
+        const heads = this.db.prepare(
+          "SELECT employee_id, result_text FROM chat_group_tasks WHERE work_item_id=? AND result_text IS NOT NULL",
+        ).all(run.workItemId) as Row[];
+        for (const head of heads) {
+          const mine = subagents.filter((x) => x.ownerEmployeeId === String(head.employee_id));
+          for (const ev of parseSubagentEvidence(String(head.result_text), mine.map((x) => x.name))) {
+            for (const sub of mine) {
+              if (ev.name !== "*" && ev.name.toLowerCase() !== sub.name.toLowerCase()) continue;
+              if (ev.status === "selesai" && sub.status !== "selesai") { sub.status = "selesai"; sub.evidence = ev.evidence; }
+              else if (ev.status === "berjalan" && (sub.status === "menunggu_runtime" || sub.status === "direncanakan")) { sub.status = "berjalan"; sub.evidence = ev.evidence; }
+              else if (ev.status === "terhambat" && (sub.status === "menunggu_runtime" || sub.status === "direncanakan")) { sub.status = "terhambat"; sub.evidence = ev.evidence; }
+            }
+          }
+        }
+      }
+      const runtimeProven = subagents.some((x) => x.status === "selesai" || x.status === "berjalan");
+      return { run, subagents, runtimeProven };
     } catch {
       return { run: null, subagents: [], runtimeProven: false };
     }
@@ -732,7 +754,7 @@ export class GroupService {
   /** Kepala swarm mendaftarkan sub-agen lewat baris SUBAGEN: di balasannya; mengisi slot kuotanya. */
   private registerDeclaredSubagents(row: Row, resultText: string, now: number): void {
     const declared = parseDeclaredSubagents(resultText);
-    if (!declared.length || !row.work_item_id) return;
+    if (!row.work_item_id) return;
     const runRow = this.db.prepare("SELECT * FROM chat_group_swarm_runs WHERE work_item_id=? ORDER BY created_at DESC LIMIT 1")
       .get(String(row.work_item_id)) as Row | undefined;
     if (!runRow || String(runRow.status) !== "running") return;
@@ -766,6 +788,25 @@ export class GroupService {
         required_evidence=?, status='menunggu_runtime', borrowed_from_employee_id=?, updated_at=? WHERE id=?`)
         .run(String(row.employee_id), String(row.employee_name), d.name, d.purpose, d.requiredEvidence,
           String(lender.owner_employee_id), now, String(lender.id));
+    }
+    // Bukti status dari balasan yang sama: dispatched/selesai/terhambat + marker.
+    const mine = this.db.prepare(
+      "SELECT id, name, status FROM chat_group_swarm_subagents WHERE run_id=? AND owner_employee_id=?",
+    ).all(String(runRow.id), String(row.employee_id)) as Row[];
+    for (const ev of parseSubagentEvidence(resultText, mine.map((r) => String(r.name)))) {
+      for (const sub of mine) {
+        if (ev.name !== "*" && ev.name.toLowerCase() !== String(sub.name).toLowerCase()) continue;
+        const cur = String(sub.status);
+        const next = ev.status === "selesai" ? "selesai"
+          : ev.status === "berjalan" && (cur === "menunggu_runtime" || cur === "direncanakan") ? "berjalan"
+          : ev.status === "terhambat" && (cur === "menunggu_runtime" || cur === "direncanakan") ? "terhambat" : null;
+        if (next) {
+          try {
+            this.db.prepare("UPDATE chat_group_swarm_subagents SET status=?, evidence=?, updated_at=? WHERE id=?")
+              .run(next, ev.evidence, now, String(sub.id));
+          } catch { /* evidence column appears with ensureHandoffColumns */ }
+        }
+      }
     }
   }
 
