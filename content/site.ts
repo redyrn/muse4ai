@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.23",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Release workflow fix: checkout repository before downloading build artifacts so latest.json is generated beside the installers. Includes all beta.19 audit fixes (updater redirects/404, Keputusan evidence binding, resolve badge decrement, steer/owner tests).",
+      "vi": "Sua workflow release: checkout truoc khi tai artifact de tao latest.json canh bo cai. Bao gom toan bo ban sua loi beta.19.",
+      "zh": "修复发布工作流：在下载构建产物前检出仓库，以便在安装包旁生成 latest.json。包含所有 beta.19 审计修复。",
+      "ja": "リリースワークフロー修正：インストーラーの横に latest.json を生成するため成果物ダウンロード前にチェックアウトを実行。beta.19 の全修正を含みます。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.22",
   "date": "2026-12-21",
   "bytes": null,

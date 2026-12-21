@@ -252,6 +252,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v8
         with:
           name: Muse4AI-Windows-${{ github.run_number }}
@@ -260,10 +264,6 @@ jobs:
         with:
           name: Muse4AI-Linux-${{ github.run_number }}
           path: release
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - uses: actions/download-artifact@v8
         with:
           name: Muse4AI-macOS-${{ github.run_number }}
