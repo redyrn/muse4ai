@@ -1617,13 +1617,13 @@ export function Groups() {
           )}
           <div className="mt-4 flex flex-col gap-2 border-t border-line pt-3" data-gemini-mcp-panel>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-semibold text-ink">MCP Gemini Plus (Bridge)</h4>
+              <h4 className="text-sm font-semibold text-ink">MCP Gemini Lokal (Bridge via Bansos)</h4>
               <Pill tone={mcpState?.status === "connected" ? "ok" : mcpState?.status === "error" || mcpState?.status === "unreachable" ? "danger" : "neutral"}>
                 {mcpState?.status === "connected" ? "Terhubung" : mcpState?.status === "degraded" ? "Perlu cek" : mcpState?.status === "unreachable" ? "Tidak terjangkau" : mcpState?.status === "error" ? "Error" : "Belum dikonfigurasi"}
               </Pill>
             </div>
             <p className="text-xs leading-relaxed text-ink-2">
-              {mcpState?.statusDetail ?? "Gemini Plus web tidak menyediakan MCP server langsung tanpa bridge HTTP lokal. Tidak ada token/password yang disimpan di sini."}
+              {mcpState?.statusDetail ?? "Bridge lokal via Bansos (BUKAN sesi Gemini Plus web). Status sesi Gemini Plus web: unconfigured. Tidak ada token/password yang disimpan di sini."}
             </p>
             <TextInput value={mcpUrlInput} onChange={(e) => setMcpUrlInput(e.target.value)} placeholder="http://127.0.0.1:port/mcp (opsional)" aria-label="URL endpoint bridge MCP Gemini Plus" />
             <div className="flex flex-wrap gap-1.5">

@@ -1,5 +1,6 @@
-// Item 4: MCP Gemini Plus bridge/adapter for Grup Chat — pure shared types & rules.
+// Item 4: MCP Gemini bridge/adapter for Grup Chat — pure shared types & rules.
 // Honest status only: never stores credentials/tokens and never fakes a connected state.
+// Local Bansos bridge (127.0.0.1:47831 -> 127.0.0.1:17070 auto-low) is NOT a Gemini Plus web session.
 
 export type GeminiMcpConnectionStatus =
   | "unconfigured"
@@ -7,6 +8,9 @@ export type GeminiMcpConnectionStatus =
   | "degraded"
   | "unreachable"
   | "error";
+
+export const LOCAL_BANSOS_BRIDGE_DEFAULT_URL = "http://127.0.0.1:47831/mcp";
+export const LOCAL_BANSOS_BRIDGE_LABEL = "Bridge Gemini lokal via Bansos (BUKAN sesi Gemini Plus web)";
 
 export const GEMINI_MCP_READ_ONLY_TOOLS = [
   "health",
@@ -21,9 +25,13 @@ export interface GeminiMcpState {
   enabled: boolean;
   endpointUrl: string;
   participantName: string;
-  mode: "unconfigured" | "bridge_http";
+  mode: "unconfigured" | "local_bansos_bridge" | "bridge_http";
   status: GeminiMcpConnectionStatus;
   statusDetail: string;
+  /** Always strictly false for local Bansos bridge; true only if a real web MCP session were ever verified. */
+  isGeminiPlusWeb: boolean;
+  /** Separate honest status for Gemini Plus web session (not implemented without official MCP/login). */
+  geminiPlusWebStatus: "unconfigured";
   lastCheckedAt: number | null;
   lastLatencyMs: number | null;
   testMessageCount: number;
@@ -40,7 +48,7 @@ export interface GeminiMcpMessage {
   createdAt: number;
 }
 
-const SECRET_IN_TEXT = /(bearer\s+[a-z0-9._-]+|authorization\s*[:=]\s*\S+|api[_-]?key\s*[:=]\s*\S+|token\s*[:=]\s*\S+|password\s*[:=]\s*\S+|cookie\s*[:=]\s*\S+)/gi;
+const SECRET_IN_TEXT = /(authorization\s*[:=]\s*bearer\s+\S+|bearer\s+[a-z0-9._-]+|authorization\s*[:=]\s*\S+|api[_-]?key\s*[:=]\s*\S+|token\s*[:=]\s*\S+|password\s*[:=]\s*\S+|cookie\s*[:=]\s*\S+)/gi;
 
 /** Redact any accidental credential/token patterns from error messages before showing or logging. */
 export function redactMcpError(text: string): string {
@@ -62,6 +70,15 @@ export function sanitizeBridgeUrl(raw: string): { ok: true; url: string } | { ok
     return { ok: true, url: u.toString().replace(/\/+$/, "") };
   } catch {
     return { ok: false, error: "Format URL endpoint bridge MCP tidak valid." };
+  }
+}
+
+export function isLocalBansosBridgeUrl(raw: string): boolean {
+  try {
+    const u = new URL(String(raw ?? "").trim());
+    return (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port === "47831";
+  } catch {
+    return false;
   }
 }
 
