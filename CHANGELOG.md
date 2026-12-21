@@ -5,6 +5,10 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.27 — 2026-12-21
+
+- Hardened local Streamable HTTP MCP bridge for Muse4AI (Host/Origin loopback validation, per-IP rate limit, structured tool schemas and safety annotations, write-tool approval gate returning 403, isTest=true guard on disposable group test messages, optional bearer token auth via env, in-memory audit ring buffer) and old->new values logged in auto-approval toggle audit reason.
+
 ## 2.1.1-beta.26 — 2026-12-21
 
 - Per-account operational auto-approval (default OFF, forbidden scopes locked, persistent audit log), honest Gemini Plus MCP HTTP bridge/adapter for Grup Chat (health-check, reconnect, allow-listed read-only tool call, disposable test messaging), and SWARM 5x3 disposable runtime test harness.
