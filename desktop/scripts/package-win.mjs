@@ -33,10 +33,11 @@ for (const f of ["dist/main/main.cjs", "dist/main/preload.cjs", "dist/renderer/i
 // needs CRLF, the shell wrapper LF), whatever the checkout did to them.
 const cliStage = path.join(out, "cli-stage", "cli");
 fs.mkdirSync(cliStage, { recursive: true });
-for (const [f, eol] of [["muse4ai.mjs", "\n"], ["muse4ai-local-tools.mjs", "\n"], ["muse4ai", "\n"], ["muse4ai.cmd", "\r\n"]]) {
+for (const [f, eol] of [["muse4ai.mjs", "\n"], ["muse4ai", "\n"], ["muse4ai.cmd", "\r\n"]]) {
   const text = fs.readFileSync(path.join(root, "cli", f), "utf8").replace(/\r?\n/g, eol);
   fs.writeFileSync(path.join(cliStage, f), text, { mode: f === "muse4ai.cmd" ? 0o644 : 0o755 });
 }
+fs.writeFileSync(path.join(cliStage, "muse4ai-local-tools.mjs"), fs.readFileSync(path.join(root, "cli", "muse4ai-local-tools.mjs"), "utf8").replace(/\r?\n/g, "\n"), { mode: 0o644 });
 // The command line names the build it came with; a release where the two differ would answer --version wrongly.
 const cliVersion = /^export const VERSION = "([^"]+)";$/m.exec(fs.readFileSync(path.join(cliStage, "muse4ai.mjs"), "utf8"))?.[1];
 if (cliVersion !== version) throw new Error(`cli/muse4ai.mjs says version ${cliVersion}, package.json says ${version}`);
