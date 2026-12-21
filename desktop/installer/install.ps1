@@ -30,6 +30,25 @@ param(
   [string]$InstallRoot = ''
 )
 
+function T([string]$en, [string]$vi, [string]$zh, [string]$ja) {
+  switch ($Lang) { 'vi' { return $vi }; 'zh' { return $zh }; 'ja' { return $ja }; default { return $en } }
+}
+function Say([string]$msg, [string]$color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Fail([string]$msg) {
+  Write-Host ''; Write-Host $msg -ForegroundColor Red
+  # The EXE runs this script hidden; it reads this file to show the real reason instead of a generic error.
+  if ($ResultFile) { try { [IO.File]::WriteAllText($ResultFile, $msg, (New-Object Text.UTF8Encoding($true))) } catch {} }
+  # Hidden runs started by the app (rollback) or the uninstall window have no console: show the reason.
+  if ($Gui) {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms
+      [void][System.Windows.Forms.MessageBox]::Show($msg, 'Muse4AI', 'OK', 'Warning')
+    } catch {}
+  }
+  exit 1
+}
+trap { Fail ((T 'Setup stopped: {0}' 'Cài đặt dừng lại: {0}' '安装已停止：{0}' 'セットアップを中止しました：{0}') -f $_.Exception.Message) }
+
 # Launched from PowerShell 7 (or an EXE started from it), Windows PowerShell inherits a module path without its
 # own modules, so Get-FileHash / Get-CimInstance would be missing. Use Windows PowerShell's standard module path.
 if ($PSVersionTable.PSVersion.Major -le 5) {
@@ -58,27 +77,6 @@ if (Test-Path $localeFile) {
 }
 $explicitLang = [bool]$Lang
 if (-not $Lang) { $Lang = if ($savedLang) { $savedLang } else { 'en' } }
-function T([string]$en, [string]$vi, [string]$zh, [string]$ja) {
-  switch ($Lang) { 'vi' { return $vi }; 'zh' { return $zh }; 'ja' { return $ja }; default { return $en } }
-}
-
-function Say([string]$msg, [string]$color = 'Gray') { Write-Host $msg -ForegroundColor $color }
-function Fail([string]$msg) {
-  Write-Host ''; Write-Host $msg -ForegroundColor Red
-  # The EXE runs this script hidden; it reads this file to show the real reason instead of a generic error.
-  if ($ResultFile) { try { [IO.File]::WriteAllText($ResultFile, $msg, (New-Object Text.UTF8Encoding($true))) } catch {} }
-  # Hidden runs started by the app (rollback) or the uninstall window have no console: show the reason.
-  if ($Gui) {
-    try {
-      Add-Type -AssemblyName System.Windows.Forms
-      [void][System.Windows.Forms.MessageBox]::Show($msg, 'Muse4AI', 'OK', 'Warning')
-    } catch {}
-  }
-  exit 1
-}
-
-# Any error not handled below still reaches the EXE's dialog with its real reason (never a silent exit).
-trap { Fail ((T 'Setup stopped: {0}' 'Cài đặt dừng lại: {0}' '安装已停止：{0}' 'セットアップを中止しました：{0}') -f $_.Exception.Message) }
 
 # Same function, same text in uninstall.ps1 (checked by desktop/test/installer-scripts.test.ts).
 function Test-CliRun($p) {
