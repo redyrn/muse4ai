@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.27",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Hardened local Streamable HTTP MCP bridge for Muse4AI (Host/Origin loopback validation, per-IP rate limit, structured tool schemas and safety annotations, write-tool approval gate returning 403, isTest=true guard on disposable group test messages, optional bearer token auth via env, in-memory audit ring buffer) and old->new values logged in auto-approval toggle audit reason.",
+      "vi": "Tang cuong bao mat cau noi Streamable HTTP MCP cuc bo (kiem tra Host/Origin loopback, gioi han toc do, cong phe duyet write-tool 403, guard isTest=true, xac thuc bearer tuy chon, bo dem audit) va ghi log old->new cho auto-approval.",
+      "zh": "加固本地 Streamable HTTP MCP 桥接（Host/Origin 回环校验、IP 限流、写工具审批门禁 403、isTest=true 隔离保护、可选环境变量 Bearer 认证、审计环形缓冲区），并在自动审批审计日志中记录 old->new。",
+      "ja": "ローカル Streamable HTTP MCP ブリッジのセキュリティ強化（Host/Origin ループバック検証、レート制限、書き込みツール承認ゲート 403、isTest=true 保護、任意の Bearer 認証、監査リングバッファ）および自動承認ログへの old->new 記録を追加しました。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.26",
   "date": "2026-12-21",
   "bytes": null,

@@ -68,9 +68,11 @@ export class AutoApprovalService {
   }
 
   setEnabled(accountId: string, on: boolean, actor = "user"): AutoApprovalStatus {
-    this.mustAccount(accountId);
+    const prev = this.mustAccount(accountId);
+    const oldVal = Number(prev.auto_approve ?? 0) === 1 ? 1 : 0;
     const now = this.now();
     const enabled = Boolean(on);
+    const newVal = enabled ? 1 : 0;
     this.repo.tx(() => {
       this.db.prepare("UPDATE accounts SET auto_approve=?, rev=? WHERE id=?").run(enabled ? 1 : 0, this.repo.nextRev(), accountId);
       this.recordAudit({
@@ -78,7 +80,7 @@ export class AutoApprovalService {
         actor: String(actor || "user").slice(0, 80),
         scope: "setting_toggle",
         decision: enabled ? "enabled" : "disabled",
-        reason: enabled ? "Auto-approval operasional diaktifkan untuk akun ini." : "Auto-approval dinonaktifkan (kembali ke persetujuan manual).",
+        reason: enabled ? `Auto-approval operasional diaktifkan untuk akun ini (old=${oldVal} -> new=${newVal}).` : `Auto-approval dinonaktifkan (old=${oldVal} -> new=${newVal}).`,
         targetRef: accountId,
         isTest: false,
         createdAt: now,

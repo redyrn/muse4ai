@@ -8,6 +8,8 @@ export const DEFAULT_UPSTREAM_MODEL: string;
 export const LOCAL_BRIDGE_LABEL: string;
 export function redactText(input: unknown): string;
 export function assertLoopbackHost(host: string): "127.0.0.1";
+export function isAllowedLoopbackHostHeader(headerVal?: string): boolean;
+export function isAllowedLoopbackOriginHeader(originVal?: string): boolean;
 export function validateUpstreamUrl(rawUrl: string): string;
 export function createLocalGeminiBridgeServer(opts?: {
   host?: string;
@@ -16,11 +18,14 @@ export function createLocalGeminiBridgeServer(opts?: {
   model?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  maxRequestsPerMinute?: number;
+  authToken?: string;
 }): {
   server: Server;
   host: string;
   upstreamUrl: string;
   model: string;
+  getAuditLog: () => Array<{ ts: string; method: string; tool: string | null; ok: boolean; status: number; latencyMs: number; error: string | null }>;
   listen: () => Promise<{ host: string; port: number; url: string }>;
   close: () => Promise<void>;
 };
