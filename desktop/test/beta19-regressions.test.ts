@@ -12,7 +12,9 @@ import type { EmployeeView, Task } from "../src/shared/employee/types";
 import { sqlite } from "./helpers";
 
 const dirs: string[] = [];
+const dbs: { close(): void }[] = [];
 afterEach(() => {
+  for (const db of dbs.splice(0)) { try { db.close(); } catch { /* already closed */ } }
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
@@ -42,6 +44,7 @@ function createGroupEnv() {
   const file = path.join(dir, "data.sqlite");
   const backups = path.join(dir, "backups");
   const opened = openDatabase(sqlite, file, backups);
+  dbs.push(opened.db);
   for (const e of EMPLOYEES) {
     opened.db.prepare("INSERT INTO employees(id,name,name_key,handle,description,avatar,account_id,created_at,updated_at,rev) VALUES(?,?,?,?,?,?,?,?,?,?)")
       .run(e.id, e.name, e.name.toLowerCase(), e.handle, e.description, e.avatar, e.accountId, 1, 1, 1);
