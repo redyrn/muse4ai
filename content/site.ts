@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.22",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Fix beta.19 regressions: allow same-repo GitHub release redirects, surface HTTP 404 cleanly, generate latest.json in release workflow, fix Keputusan evidence input binding ([d.key]), resolve badge decrement, and add regression tests.",
+      "vi": "Sua loi beta.19: cho phep chuyen huong GitHub cung repo, bao ma HTTP 404 ro rang, tao latest.json trong release workflow, sua rang buoc o nhap bang chung Quyet dinh ([d.key]) va them test hoi quy.",
+      "zh": "修复 beta.19 回归问题：允许同仓库 GitHub 发布重定向，清晰报告 HTTP 404，在发布工作流中生成 latest.json，修复决策证据输入绑定（[d.key]）并添加回归测试。",
+      "ja": "beta.19 の回帰不具合を修正：同一リポジトリの GitHub リリースリダイレクトを許可、HTTP 404 を正確に通知、リリースワークフローで latest.json を生成、決定の証拠入力バインディング（[d.key]）を修正し回帰テストを追加。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.19",
   "date": "2026-12-21",
   "bytes": null,
