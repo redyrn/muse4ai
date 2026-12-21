@@ -1,3 +1,9 @@
+## 2.1.1-beta.26 — 2026-12-21
+
+- Added loopback-only local Gemini-via-Bansos MCP bridge (127.0.0.1:47831 -> 127.0.0.1:17070 uto-low) honestly labeled as NOT a Gemini Plus web session (geminiPlusWebStatus stays unconfigured).
+- Added guarded is_test=1 SWARM live 5x3 runner and cleanup CLI (esources/cli/muse4ai-local-tools.mjs).
+- Improved Authorization header secret redaction and regression tests.
+
 # Changelog
 
 All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes:

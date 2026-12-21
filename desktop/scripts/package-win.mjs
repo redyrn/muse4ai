@@ -33,7 +33,7 @@ for (const f of ["dist/main/main.cjs", "dist/main/preload.cjs", "dist/renderer/i
 // needs CRLF, the shell wrapper LF), whatever the checkout did to them.
 const cliStage = path.join(out, "cli-stage", "cli");
 fs.mkdirSync(cliStage, { recursive: true });
-for (const [f, eol] of [["muse4ai.mjs", "\n"], ["muse4ai", "\n"], ["muse4ai.cmd", "\r\n"]]) {
+for (const [f, eol] of [["muse4ai.mjs", "\n"], ["muse4ai-local-tools.mjs", "\n"], ["muse4ai", "\n"], ["muse4ai.cmd", "\r\n"]]) {
   const text = fs.readFileSync(path.join(root, "cli", f), "utf8").replace(/\r?\n/g, eol);
   fs.writeFileSync(path.join(cliStage, f), text, { mode: f === "muse4ai.cmd" ? 0o644 : 0o755 });
 }
@@ -61,7 +61,7 @@ const [appDir] = await packager({
   win32metadata: { CompanyName: "Andrew Babo", FileDescription: "Muse4AI", ProductName: "Muse4AI", InternalName: "Muse4AI" },
 });
 
-for (const f of ["muse4ai.mjs", "muse4ai.cmd", "muse4ai"]) {
+for (const f of ["muse4ai.mjs", "muse4ai-local-tools.mjs", "muse4ai.cmd", "muse4ai"]) {
   if (!fs.existsSync(path.join(appDir, "resources", "cli", f))) throw new Error(`The packaged app has no resources/cli/${f}`);
 }
 fs.rmSync(path.join(out, "cli-stage"), { recursive: true, force: true });
