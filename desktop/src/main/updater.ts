@@ -216,6 +216,7 @@ export class Updater {
    */
   private async fetchAllowed(url: string, signal: AbortSignal, headers: Record<string, string>): Promise<Response> {
     const res = await this.d.fetch(url, { signal, headers });
+    if (!res.ok) return res;
     if (res.url && res.url !== url && !isAllowedUpdateRedirect(url, res.url)) {
       throw new UpdateError("Thông tin bản mới không hợp lệ", "invalid");
     }

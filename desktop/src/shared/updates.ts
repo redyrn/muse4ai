@@ -149,7 +149,8 @@ export function isAllowedUpdateRedirect(from: string, to: string): boolean {
     const a = new URL(from); const b = new URL(to);
     if (a.protocol !== "https:" || b.protocol !== "https:" || b.username || b.password) return false;
     if (a.hostname === "github.com" && a.pathname.startsWith(`/${UPDATE_REPO}/releases/`)) {
-      return (GITHUB_ASSET_HOSTS as readonly string[]).includes(b.hostname);
+      if ((GITHUB_ASSET_HOSTS as readonly string[]).includes(b.hostname)) return true;
+      return b.hostname === "github.com" && b.pathname.startsWith(`/${UPDATE_REPO}/releases/`);
     }
     return a.origin === b.origin;
   } catch { return false; }
