@@ -5,6 +5,10 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.25 — 2026-12-21
+
+- Per-account operational auto-approval (default OFF, forbidden scopes locked, persistent audit log), honest Gemini Plus MCP HTTP bridge/adapter for Grup Chat (health-check, reconnect, allow-listed read-only tool call, disposable test messaging), and SWARM 5x3 disposable runtime test harness.
+
 ## 2.1.1-beta.24 — 2026-12-21
 
 - Disposable isolated test items (🧪 UJI SEKALI PAKAI — BOLEH DIHAPUS) for safe GUI testing of Keputusan and Tugas: create, type, paste, resolve, badge updates, steer, delete with internal is_test guard, and leftover cleanup without touching real decisions or tasks.

@@ -34,6 +34,8 @@ import { EmployeeService } from "./employee/service";
 import { EmployeeStore } from "./employee/store";
 import { TaskService } from "./employee/tasks";
 import { staffHooks, taskHost, type Staff } from "./employee/wire";
+import { AutoApprovalService } from "./autoApproval";
+import { GeminiMcpService } from "./geminiMcp";
 import { GroupService } from "./groups";
 import { IpcDispatcher, type ShellOps } from "./ipcHandlers";
 import { Logger } from "./logger";
@@ -575,6 +577,8 @@ async function boot(): Promise<void> {
   const tasks = new TaskService(employeeStore, employees, taskHost(coord, repo, { now: () => Date.now(), emit, notify: (n) => notify(n), log: (l, s, m, d) => logger.log(l, s, m, d) }));
   staff = { employees, tasks };
   groups = new GroupService(repo, staff, emit);
+  const autoApproval = new AutoApprovalService(repo);
+  const geminiMcp = new GeminiMcpService(repo);
   // Test mode only: capabilities "verified" from the first tick, so a restart E2E does not race `__test.setVerified` (B37).
   if (TEST && process.env.MUSE4AI_TEST_VERIFIED) {
     coord.testSetVerified(Object.fromEntries(process.env.MUSE4AI_TEST_VERIFIED.split(",").map((k) => [k.trim(), true])) as Partial<Record<CapabilityKey, boolean>>);
@@ -1043,6 +1047,8 @@ async function boot(): Promise<void> {
     updater,
     staff,
     groups,
+    autoApproval,
+    geminiMcp,
   });
 
   // Windows without a working COM activator relaunches the exe with the toast's launch argument; the

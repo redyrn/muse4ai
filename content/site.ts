@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.25",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Per-account operational auto-approval (default OFF, forbidden scopes locked, persistent audit log), honest Gemini Plus MCP HTTP bridge/adapter for Grup Chat (health-check, reconnect, allow-listed read-only tool call, disposable test messaging), and SWARM 5x3 disposable runtime test harness.",
+      "vi": "Them tu dong phe duyet van hanh theo tung tai khoan (mac dinh TAT, nhat ky kiem toan), cau noi MCP Gemini Plus cho Grup Chat va bo kiem thu SWARM 5x3 co lap.",
+      "zh": "新增按账户的操作自动审批（默认关闭，禁止敏感范围，审计日志持久化）、用于群聊的 Gemini Plus MCP 桥接适配器及 SWARM 5x3 隔离测试套件。",
+      "ja": "アカウント別の運用自動承認（デフォルトオフ、監査ログ永続化）、グループチャット用 Gemini Plus MCP ブリッジ、SWARM 5x3 隔離テストを追加しました。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.24",
   "date": "2026-12-21",
   "bytes": null,
