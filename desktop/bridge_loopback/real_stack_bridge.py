@@ -1,4 +1,4 @@
-﻿import argparse, hashlib, hmac, ipaddress, json, os, re, socket, subprocess, sys, threading, time, urllib.error, urllib.request
+import argparse, hashlib, hmac, ipaddress, json, os, re, socket, subprocess, sys, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -6,7 +6,11 @@ from typing import Any, Dict, List, Optional, Tuple
 LOOPBACK_IP = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
 TIER_A_TOOLS = {"Snapshot", "DisplayInventory", "ControlStatus"}
 TIER_B_TOOLS = {"Click", "Move", "Scroll", "Type", "Shortcut"}
-TIER_C_BLOCKED_TOOLS = {"PowerShell", "Process", "Registry", "FileSystem", "Clipboard", "App", "Scrape", "Screenshot", "MultiEdit", "MultiSelect", "Notification", "Wait", "WaitFor"}
+TIER_C_BLOCKED_TOOLS = {
+    "PowerShell", "Process", "Registry", "FileSystem", "Clipboard",
+    "App", "Scrape", "Screenshot", "MultiEdit", "MultiSelect",
+    "Notification", "Wait", "WaitFor",
+}
 DANGEROUS_SHORTCUTS = {"alt+f4", "ctrl+alt+del", "ctrl+shift+esc", "win+r", "win+l", "ctrl+w", "ctrl+q"}
 SECRET_PATTERNS = [
     re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|cookie|bearer)\s*[:=]\s*\S+"),
@@ -55,6 +59,7 @@ class AuditLog:
                 f.write(line + "\n")
 
 class SupergatewayStdioClient:
+    """Official live transport: supergateway@4.5.0 --outputTransport sse wrapping windows-mcp@0.9.1 stdio."""
     def __init__(self, sg_js: str, python_exe: str, port: int, tools_csv: str, dry_run: bool = False) -> None:
         self.sg_js = sg_js
         self.python_exe = python_exe
@@ -65,73 +70,152 @@ class SupergatewayStdioClient:
         self.lock = threading.Lock()
         self.supergateway_version = "4.5.0"
         self.windows_mcp_version = "0.9.1"
+        self._sse_stop = threading.Event()
+        self._sse_thread: Optional[threading.Thread] = None
+        self._message_endpoint: Optional[str] = None
+        self._responses: Dict[int, Dict[str, Any]] = {}
+        self._resp_cv = threading.Condition()
+        self._next_id = 10
     def start(self) -> None:
         if self.dry_run:
             return
         env = os.environ.copy()
         env["ANONYMIZED_TELEMETRY"] = "false"
         env["POSTHOG_DISABLED"] = "1"
-        stdio_cmd = f"\"{self.python_exe}\" -m windows_mcp serve --transport stdio --tools {self.tools_csv}"
-        args = ["node", self.sg_js, "--stdio", stdio_cmd, "--outputTransport", "streamableHttp", "--port", str(self.port), "--host", LOOPBACK_IP, "--healthEndpoint", "/health"]
+        wrapper = Path("D:/GEMINI/PROJECT/staging-muse4ai-winmcp/logs/run_winmcp_allowlist.cmd")
+        if not wrapper.exists():
+            wrapper.parent.mkdir(parents=True, exist_ok=True)
+            wrapper.write_text(
+                f"@echo off\r\nset ANONYMIZED_TELEMETRY=false\r\nset POSTHOG_DISABLED=1\r\n\"{self.python_exe}\" -m windows_mcp serve --transport stdio --tools {self.tools_csv}\r\n",
+                encoding="ascii",
+            )
+        args = [
+            "node", self.sg_js, "--stdio", str(wrapper),
+            "--outputTransport", "sse", "--port", str(self.port),
+            "--host", LOOPBACK_IP, "--healthEndpoint", "/health",
+        ]
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        deadline = time.time() + 8.0
         base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
+        deadline = time.time() + 10.0
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(base + "/health", timeout=1.0) as r:
                     if r.status == 200:
-                        return
+                        break
             except Exception:
                 time.sleep(0.25)
+        self._sse_stop.clear()
+        self._sse_thread = threading.Thread(target=self._sse_reader, args=(base + "/sse",), daemon=True)
+        self._sse_thread.start()
+        ep_deadline = time.time() + 8.0
+        while self._message_endpoint is None and time.time() < ep_deadline:
+            time.sleep(0.1)
+        if not self._message_endpoint:
+            raise RuntimeError("sse_message_endpoint_timeout")
+        self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "muse4ai-bridge", "version": "0.2"}}, wait_id=True)
+        self._notify("notifications/initialized", {})
+    def _sse_reader(self, url: str) -> None:
+        try:
+            with urllib.request.urlopen(url, timeout=60.0) as resp:
+                for raw in resp:
+                    if self._sse_stop.is_set():
+                        break
+                    line = raw.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data.startswith("/"):
+                        with self._resp_cv:
+                            self._message_endpoint = data
+                            self._resp_cv.notify_all()
+                        continue
+                    try:
+                        obj = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    mid = obj.get("id")
+                    if isinstance(mid, int):
+                        with self._resp_cv:
+                            self._responses[mid] = obj
+                            self._resp_cv.notify_all()
+        except Exception:
+            pass
+    def _notify(self, method: str, params: Dict[str, Any]) -> None:
+        if not self._message_endpoint:
+            raise RuntimeError("sse_not_connected")
+        base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
+        req = urllib.request.Request(
+            base + self._message_endpoint,
+            data=json.dumps({"jsonrpc": "2.0", "method": method, "params": params}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8.0) as r:
+            r.read()
+    def _rpc(self, method: str, params: Dict[str, Any], wait_id: bool = True, timeout_s: float = 12.0) -> Dict[str, Any]:
+        if not self._message_endpoint:
+            raise RuntimeError("sse_not_connected")
+        with self.lock:
+            self._next_id += 1
+            msg_id = self._next_id
+        base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
+        req = urllib.request.Request(
+            base + self._message_endpoint,
+            data=json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8.0) as r:
+            r.read()
+        if not wait_id:
+            return {}
+        deadline = time.time() + timeout_s
+        with self._resp_cv:
+            while msg_id not in self._responses:
+                rem = deadline - time.time()
+                if rem <= 0:
+                    raise TimeoutError(f"sse_rpc_timeout:{method}")
+                self._resp_cv.wait(timeout=rem)
+            return self._responses.pop(msg_id)
     def stop(self) -> None:
+        self._sse_stop.set()
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=3)
             except Exception:
                 self.proc.kill()
-    def list_tools(self) -> List[Dict[str, Any]]:
-        allowed = sorted(TIER_A_TOOLS | TIER_B_TOOLS)
-        out = []
-        if not self.dry_run and self.proc and self.proc.poll() is None:
-            base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
-            hdrs = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-            try:
-                req1 = urllib.request.Request(base + "/mcp", data=json.dumps({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"muse4ai-bridge","version":"0.1"}}}).encode("utf-8"), headers=hdrs, method="POST")
-                with urllib.request.urlopen(req1, timeout=8.0) as r1:
-                    sid = r1.headers.get("Mcp-Session-Id") or r1.headers.get("mcp-session-id") or ""
-                    r1.read()
-                extra = dict(hdrs, **{"MCP-Protocol-Version": "2024-11-05"})
-                if sid: extra["Mcp-Session-Id"] = sid
-                req2 = urllib.request.Request(base + "/mcp", data=json.dumps({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}).encode("utf-8"), headers=extra, method="POST")
-                with urllib.request.urlopen(req2, timeout=8.0) as r2:
-                    r2.read()
-                req3 = urllib.request.Request(base + "/mcp", data=json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}).encode("utf-8"), headers=extra, method="POST")
-                with urllib.request.urlopen(req3, timeout=12.0) as r3:
-                    body = r3.read().decode("utf-8", errors="ignore")
-                names = set(re.findall(r'"name"\s*:\s*"([A-Za-z0-9_]+)"', body))
-                allowed = sorted((names & (TIER_A_TOOLS | TIER_B_TOOLS)) or (TIER_A_TOOLS | TIER_B_TOOLS))
-            except Exception:
-                allowed = sorted(TIER_A_TOOLS | TIER_B_TOOLS)
-        for t in allowed:
-            tier = "A" if t in TIER_A_TOOLS else "B"
-            entry = {"name": t, "tier": tier, "backend": "windows-mcp@0.9.1+supergateway@4.5.0"}
+    def list_tools_live(self) -> List[Dict[str, Any]]:
+        if self.dry_run:
+            raise RuntimeError("offline_dry_run_mode_no_live_tools_list")
+        resp = self._rpc("tools/list", {}, wait_id=True, timeout_s=12.0)
+        raw_tools = ((resp.get("result") or {}).get("tools") or [])
+        out: List[Dict[str, Any]] = []
+        for item in raw_tools:
+            name = str(item.get("name") or "")
+            if name in TIER_C_BLOCKED_TOOLS or (name not in TIER_A_TOOLS and name not in TIER_B_TOOLS):
+                raise RuntimeError(f"unallowlisted_tool_exposed:{name}")
+            tier = "A" if name in TIER_A_TOOLS else "B"
+            entry: Dict[str, Any] = {"name": name, "tier": tier, "backend": "windows-mcp@0.9.1+supergateway@4.5.0-sse"}
             if tier == "B":
                 entry["requires_approval"] = True
             out.append(entry)
         return out
+    def list_tools(self) -> List[Dict[str, Any]]:
+        if self.dry_run:
+            # Offline guard test fallback only (clearly marked).
+            out = [{"name": t, "tier": "A", "backend": "offline_guard_test_fallback"} for t in sorted(TIER_A_TOOLS)]
+            out += [{"name": t, "tier": "B", "requires_approval": True, "backend": "offline_guard_test_fallback"} for t in sorted(TIER_B_TOOLS)]
+            return out
+        return self.list_tools_live()
     def invoke(self, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
         if self.dry_run:
             return {"executed": True, "mode": "loopback_guarded_dry_run", "tool": tool, "params_hash": canonical_params_hash(tool, args)}
-        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}).encode("utf-8")
-        req = urllib.request.Request(base + "/mcp", data=payload, headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
-                return {"executed": True, "mode": "supergateway_streamable_http", "tool": tool, "status": resp.status, "snippet": body[:200], "params_hash": canonical_params_hash(tool, args)}
+            resp = self._rpc("tools/call", {"name": tool, "arguments": args}, wait_id=True, timeout_s=15.0)
+            return {"executed": True, "mode": "supergateway_sse_live", "tool": tool, "response_keys": sorted(list(resp.keys())), "params_hash": canonical_params_hash(tool, args)}
         except Exception as exc:
-            return {"executed": False, "mode": "supergateway_streamable_http_error", "tool": tool, "error": type(exc).__name__, "params_hash": canonical_params_hash(tool, args)}
+            return {"executed": False, "mode": "supergateway_sse_error", "tool": tool, "error": type(exc).__name__, "params_hash": canonical_params_hash(tool, args)}
 
 class BridgeState:
     def __init__(self, api_key: str, audit: AuditLog, client: SupergatewayStdioClient, approval_ttl_sec: int = 120) -> None:
@@ -237,10 +321,15 @@ def make_handler(state: BridgeState, allowed_origins: List[str], server_holder: 
                 return
             if self.path == "/health":
                 sg_alive = bool(state.client.proc and state.client.proc.poll() is None)
-                self._send_json(200, {"status": "ok", "killed": state.killed, "bind": "loopback", "tier_c_exposed": False, "supergateway_alive": sg_alive, "dry_run": state.client.dry_run})
+                self._send_json(200, {"status": "ok", "killed": state.killed, "bind": "loopback", "transport": "sse", "tier_c_exposed": False, "supergateway_alive": sg_alive, "dry_run": state.client.dry_run})
                 return
             if self.path == "/tools/list":
-                self._send_json(200, {"tools": state.client.list_tools()})
+                try:
+                    tools = state.client.list_tools()
+                    self._send_json(200, {"tools": tools})
+                except Exception as exc:
+                    state.audit.write({"event": "TOOLS_LIST", "decision": "DENY", "reason": type(exc).__name__})
+                    self._send_json(502, {"error": "live_tools_list_failed", "detail": str(exc)[:160]})
                 return
             self._send_json(404, {"error": "not_found"})
         def do_POST(self) -> None:
@@ -373,14 +462,18 @@ def main() -> int:
     if len(api_key) < 16:
         print("FATAL: MUSE4AI_BRIDGE_API_KEY missing or <16 chars", file=sys.stderr)
         return 2
-    client = SupergatewayStdioClient(args.sg_js, args.python_exe, args.sg_port, "Snapshot,Click,Move,Scroll,Type,Shortcut", dry_run=args.dry_run)
+    client = SupergatewayStdioClient(
+        args.sg_js, args.python_exe, args.sg_port,
+        "Snapshot,Click,Move,Scroll,Type,Shortcut,DisplayInventory,ControlStatus",
+        dry_run=args.dry_run,
+    )
     client.start()
     audit = AuditLog(Path(args.audit_log))
     state = BridgeState(api_key=api_key, audit=audit, client=client)
     server_holder: Dict[str, Any] = {}
     server = ThreadingHTTPServer((LOOPBACK_IP, args.port), make_handler(state, args.allowed_origin, server_holder))
     server_holder["server"] = server
-    audit.write({"event": "BRIDGE_START", "host": "loopback", "port": args.port, "dry_run": args.dry_run, "decision": "APPROVE"})
+    audit.write({"event": "BRIDGE_START", "host": "loopback", "port": args.port, "transport": "sse", "dry_run": args.dry_run, "decision": "APPROVE"})
     try:
         server.serve_forever(poll_interval=0.2)
     finally:
@@ -391,4 +484,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
