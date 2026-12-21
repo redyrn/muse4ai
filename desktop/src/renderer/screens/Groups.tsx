@@ -76,6 +76,7 @@ interface DecisionItem {
   critical: boolean;
   title: string | null;
   detail: string | null;
+  isTest: boolean;
 }
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
@@ -524,6 +525,7 @@ export function Groups() {
           critical: d.critical,
           title: d.title ?? null,
           detail: d.detail ?? null,
+          isTest: Boolean(d.isTest),
         });
       }
       return out.sort((a, b) => Number(b.critical) - Number(a.critical) || b.task.updatedAt - a.task.updatedAt);
@@ -542,11 +544,36 @@ export function Groups() {
         critical: task.priority === "tinggi",
         title: null,
         detail: null,
+        isTest: Boolean(task.isTest),
       });
     }
     return out.sort((a, b) => Number(b.critical) - Number(a.critical) || b.task.updatedAt - a.task.updatedAt);
   })();
   const decisionCount = decisions.length;
+  const testItemCount = (detail?.tasks.filter((t) => t.isTest).length ?? 0) + (detail?.decisions.filter((d) => d.isTest).length ?? 0);
+
+  const createTestDecision = async () => {
+    if (!detail) return;
+    const d = await call<GroupDetail>("group.createTestDecision", { id: detail.group.id, kind: "blocked" }).catch(() => null);
+    if (d) setDetail(d);
+  };
+  const createTestTask = async () => {
+    if (!detail) return;
+    const d = await call<GroupDetail>("group.createTestTask", { id: detail.group.id, status: "review" }).catch(() => null);
+    if (d) setDetail(d);
+  };
+  const deleteTestItem = async (itemType: "decision" | "task", itemId: string, label: string) => {
+    if (!detail) return;
+    if (!window.confirm(`Hapus item uji ini?\n\n${label}\n\nHanya item uji terisolasi yang akan dihapus; item asli tidak disentuh.`)) return;
+    const d = await call<GroupDetail>("group.deleteTestItem", { id: detail.group.id, itemType, itemId }).catch(() => null);
+    if (d) setDetail(d);
+  };
+  const cleanupTestItems = async () => {
+    if (!detail || testItemCount === 0) return;
+    if (!window.confirm(`Bersihkan semua ${testItemCount} item uji tertinggal di grup ini?\n\nItem asli tidak akan disentuh.`)) return;
+    const d = await call<GroupDetail>("group.cleanupTestItems", { id: detail.group.id }).catch(() => null);
+    if (d) setDetail(d);
+  };
   const filteredDecisions = decisions.filter((d) =>
     decisionFilter === "semua" ? true : decisionFilter === "kritis" ? d.critical : d.kind === decisionFilter,
   );
@@ -1247,11 +1274,19 @@ export function Groups() {
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-semibold text-ink">Kartu Tugas</h3>
-            {detail && detail.tasks.length > 0 && (
-              <Button size="sm" onClick={() => { if (window.confirm("Bersihkan antrean lama grup ini? Semua tugas aktif dibatalkan, tugas batal/gagal dan duplikat selesai diarsipkan. Timeline dan bukti tidak dihapus.")) void call<GroupDetail>("group.cleanupQueue", { id: detail.group.id }).then(setDetail).catch(() => undefined); }}>
-                Bersihkan antrean lama
-              </Button>
-            )}
+            <div className="flex flex-wrap gap-1.5">
+              {detail && (
+                <Button size="sm" onClick={() => void createTestTask()}>+ Tugas uji</Button>
+              )}
+              {detail && testItemCount > 0 && (
+                <Button size="sm" onClick={() => void cleanupTestItems()}>Bersihkan item uji ({testItemCount})</Button>
+              )}
+              {detail && detail.tasks.length > 0 && (
+                <Button size="sm" onClick={() => { if (window.confirm("Bersihkan antrean lama grup ini? Semua tugas aktif dibatalkan, tugas batal/gagal dan duplikat selesai diarsipkan. Timeline dan bukti tidak dihapus.")) void call<GroupDetail>("group.cleanupQueue", { id: detail.group.id }).then(setDetail).catch(() => undefined); }}>
+                  Bersihkan antrean lama
+                </Button>
+              )}
+            </div>
           </div>
           {detail && (
             <p className="mt-1 text-xs text-ink-2">
@@ -1263,8 +1298,9 @@ export function Groups() {
           ) : (
             <ul className="mt-3 flex flex-col gap-2.5">
               {detail!.tasks.slice(0, 60).map((t) => (
-                <li key={t.id} className="rounded-[14px] bg-surface p-3 shadow-sm">
+                <li key={t.id} className={cx("rounded-[14px] bg-surface p-3 shadow-sm", t.isTest && "border border-dashed border-accent")}>
                   <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
+                    {t.isTest && <span className="shrink-0"><Pill tone="attention">🧪 UJI SEKALI PAKAI</Pill></span>}
                     <span className="min-w-0 flex-1 basis-40 break-words text-sm font-semibold leading-snug text-ink">{t.title}</span>
                     <span className="shrink-0"><Pill tone={TONE[t.status]}>{GROUP_TASK_LABEL[t.status]}</Pill></span>
                   </div>
@@ -1299,6 +1335,18 @@ export function Groups() {
                       >
                         Hentikan
                       </Button>
+                      {t.isTest && (
+                        <Button size="sm" onClick={() => void deleteTestItem("task", t.id, t.title)}>
+                          Hapus item uji
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {!STEERABLE.includes(t.status) && t.isTest && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button size="sm" onClick={() => void deleteTestItem("task", t.id, t.title)}>
+                        Hapus item uji
+                      </Button>
                     </div>
                   )}
                 </li>
@@ -1313,14 +1361,24 @@ export function Groups() {
 
       {tabPanel("keputusan", (
         <div data-grup-decision-inbox>
-          <h3 className="text-base font-semibold text-ink">
-            Inbox Keputusan
-            {decisionCount > 0 && (
-              <span className="ml-2 rounded-full bg-danger px-2 py-0.5 text-xs font-semibold text-white" aria-label={`${decisionCount} keputusan menunggu`}>
-                {decisionCount}
-              </span>
-            )}
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-ink">
+              Inbox Keputusan
+              {decisionCount > 0 && (
+                <span className="ml-2 rounded-full bg-danger px-2 py-0.5 text-xs font-semibold text-white" aria-label={`${decisionCount} keputusan menunggu`}>
+                  {decisionCount}
+                </span>
+              )}
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              {detail && (
+                <Button size="sm" onClick={() => void createTestDecision()}>+ Keputusan uji</Button>
+              )}
+              {detail && testItemCount > 0 && (
+                <Button size="sm" onClick={() => void cleanupTestItems()}>Bersihkan item uji ({testItemCount})</Button>
+              )}
+            </div>
+          </div>
           <p className="mt-1 text-xs leading-relaxed text-ink-2">
             Tugas terhambat, menunggu review, dan kendala kritis terkumpul di sini untuk Redy/Juno.
             Kendala hanya bisa ditandai teratasi dengan bukti; koreksi tugas mengantre ke pemiliknya.
@@ -1342,8 +1400,9 @@ export function Groups() {
           ) : (
             <ul className="mt-3 flex flex-col gap-2.5">
               {filteredDecisions.map((d) => (
-                <li key={d.key} className="rounded-[14px] bg-surface p-3 shadow-sm">
+                <li key={d.key} className={cx("rounded-[14px] bg-surface p-3 shadow-sm", d.isTest && "border border-dashed border-accent")}>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {d.isTest && <Pill tone="attention">🧪 UJI SEKALI PAKAI</Pill>}
                     <Pill tone={d.kind === "review" ? "attention" : "danger"}>{d.kind === "review" ? "Menunggu review" : "Terhambat"}</Pill>
                     {d.critical && <Pill tone="danger">Kritis</Pill>}
                     <span className="text-xs text-ink-2">
@@ -1389,6 +1448,11 @@ export function Groups() {
                           Tandai teratasi dengan bukti
                         </Button>
                         <Button size="sm" onClick={() => openSteer(d.task)}>Koreksi tugas</Button>
+                        {d.isTest && d.decisionId && (
+                          <Button size="sm" onClick={() => void deleteTestItem("decision", d.decisionId!, d.title ?? d.task.title)}>
+                            Hapus item uji
+                          </Button>
+                        )}
                       </div>
                       {!d.decisionId && (
                         <p className="text-xs text-ink-2">Resolusi menunggu baris keputusan backend (group.resolveDecision); item ini masih turunan lokal.</p>

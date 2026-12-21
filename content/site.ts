@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.24",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Disposable isolated test items (🧪 UJI SEKALI PAKAI — BOLEH DIHAPUS) for safe GUI testing of Keputusan and Tugas: create, type, paste, resolve, badge updates, steer, delete with internal is_test guard, and leftover cleanup without touching real decisions or tasks.",
+      "vi": "Muc kiem thu dung mot lan co lap de kiem thu giao dien an toan cho Quyet dinh va Nhiem vu ma khong cham vao du lieu that.",
+      "zh": "新增一次性隔离测试项，安全测试决策和任务界面操作（输入、粘贴、解决、角标、纠偏、删除与清理），绝不触碰真实数据。",
+      "ja": "実際の決定やタスクに触れずに GUI を安全にテストできる使い捨ての隔離テスト項目を追加しました。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.23",
   "date": "2026-12-21",
   "bytes": null,

@@ -70,6 +70,7 @@ export interface GroupTask {
   updatedAt: number;
   rev: number;
   archivedAt: number | null;
+  isTest?: boolean;
 }
 
 export interface GroupMemberStats {
@@ -104,6 +105,16 @@ export interface GroupDecision {
   kind: GroupDecisionKind; title: string; detail: string;
   status: "open" | "resolved"; critical: boolean; priority: GroupTaskPriority;
   createdAt: number; resolvedAt: number | null; evidence: string | null;
+  isTest?: boolean;
+}
+
+export const TEST_ITEM_LABEL = "🧪 UJI SEKALI PAKAI — BOLEH DIHAPUS";
+export const TEST_SANDBOX_EMPLOYEE_ID = "test-sandbox";
+
+export function formatTestItemTag(now = Date.now(), suffix = Math.random().toString(36).slice(2, 6).toUpperCase()): string {
+  const d = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `UJI-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${suffix}`;
 }
 export type GroupSteerStatus = "queued" | "sent" | "failed";
 export interface GroupSteer {

@@ -171,6 +171,10 @@ export class IpcDispatcher {
         case "group.setWorkItemOwner": return g.setWorkItemOwner(String((a as { workItemId?: unknown }).workItemId ?? ""), (a as { ownerEmployeeId?: unknown }).ownerEmployeeId ?? null);
         case "group.resolveDecision": return g.resolveDecision(String((a as { decisionId?: unknown }).decisionId ?? ""), (a as { evidence?: unknown }).evidence);
         case "group.steerTask": return g.steerTask(a as never);
+        case "group.createTestDecision": return g.createTestDecision(a.id, a as never);
+        case "group.createTestTask": return g.createTestTask(a.id, a as never);
+        case "group.deleteTestItem": return g.deleteTestItem(a.id, String((a as { itemType?: unknown }).itemType ?? ""), String((a as { itemId?: unknown }).itemId ?? ""));
+        case "group.cleanupTestItems": return g.cleanupTestItems(a.id);
         case "group.swarm": return g.swarm(a.id, (a as { text?: unknown }).text, (a as { mode?: unknown }).mode, (a as { confirmLarge?: unknown }).confirmLarge === true, (a as { clientRequestId?: unknown }).clientRequestId);
         case "group.swarmFreeze": return g.swarmFreeze(a.id);
       }

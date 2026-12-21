@@ -5,6 +5,10 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.24 — 2026-12-21
+
+- Disposable isolated test items (🧪 UJI SEKALI PAKAI — BOLEH DIHAPUS) for safe GUI testing of Keputusan and Tugas: create, type, paste, resolve, badge updates, steer, delete with internal is_test guard, and leftover cleanup without touching real decisions or tasks.
+
 ## 2.1.1-beta.23 — 2026-12-21
 
 - Release workflow fix: checkout repository before downloading build artifacts so latest.json is generated beside the installers. Includes all beta.19 audit fixes (updater redirects/404, Keputusan evidence binding, resolve badge decrement, steer/owner tests).
