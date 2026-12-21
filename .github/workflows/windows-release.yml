@@ -260,10 +260,26 @@ jobs:
         with:
           name: Muse4AI-Linux-${{ github.run_number }}
           path: release
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v8
         with:
           name: Muse4AI-macOS-${{ github.run_number }}
           path: release
+      - name: Generate latest.json update manifest
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          TODAY="$(date -u +%Y-%m-%d)"
+          node desktop/scripts/make-update-manifest.mjs \
+            --version "$VERSION" \
+            --date "$TODAY" \
+            --windows "release/Muse4AI-${VERSION}-Setup-win-x64.exe" \
+            --out "release/latest.json"
+          cat release/latest.json
       - name: Create draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1373,7 +1373,7 @@ export function Groups() {
                         Bukti kendala teratasi
                         <TextInput
                           value={resolutionEvidence[d.key] ?? ""}
-                          onChange={(e) => setResolutionEvidence((prev) => ({ ...prev, [d.task.id]: e.target.value }))}
+                          onChange={(e) => setResolutionEvidence((prev) => ({ ...prev, [d.key]: e.target.value }))}
                           placeholder="Contoh: commit/patch + hasil test yang membuktikan kendala selesai"
                           aria-label={`Bukti resolusi kendala ${d.task.employeeTaskCode ?? d.task.title}`}
                         />

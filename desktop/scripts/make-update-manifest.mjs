@@ -19,12 +19,8 @@ const need = (name) => {
 
 const version = need("--version");
 const date = need("--date");
-const androidVersion = need("--android-version");
-const androidVersionCode = Number(need("--android-version-code"));
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("Invalid --version");
 if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Invalid --date");
-if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(androidVersion)) throw new Error("Invalid --android-version");
-if (!Number.isInteger(androidVersionCode) || androidVersionCode < 1) throw new Error("Invalid --android-version-code");
 
 const repo = "redyrn/muse4ai";
 const tag = `v${version}`;
@@ -39,9 +35,22 @@ const asset = (file) => {
 };
 
 const windowsFile = need("--windows");
-const androidFile = need("--android");
 if (path.basename(windowsFile) !== `Muse4AI-${version}-Setup-win-x64.exe`) throw new Error("Windows asset name must match the version");
-if (path.basename(androidFile) !== `Muse4AI-Android-Operator-${androidVersion}.apk`) throw new Error("Android asset name must match the Android version");
+
+const androidFile = args.get("--android");
+const androidVersion = args.get("--android-version");
+const androidVersionCodeRaw = args.get("--android-version-code");
+const hasAnyAndroid = !!(androidFile || androidVersion || androidVersionCodeRaw);
+let android;
+if (hasAnyAndroid) {
+  const aFile = need("--android");
+  const aVersion = need("--android-version");
+  const aCode = Number(need("--android-version-code"));
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(aVersion)) throw new Error("Invalid --android-version");
+  if (!Number.isInteger(aCode) || aCode < 1) throw new Error("Invalid --android-version-code");
+  if (path.basename(aFile) !== `Muse4AI-Android-Operator-${aVersion}.apk`) throw new Error("Android asset name must match the Android version");
+  android = { version: aVersion, versionCode: aCode, ...asset(aFile) };
+}
 
 const manifest = {
   version,
@@ -54,14 +63,10 @@ const manifest = {
     },
   ],
   windows: asset(windowsFile),
-  android: {
-    version: androidVersion,
-    versionCode: androidVersionCode,
-    ...asset(androidFile),
-  },
+  ...(android ? { android } : {}),
 };
 
 const out = need("--out");
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`Wrote ${out} for ${tag} / Android ${androidVersion} (${androidVersionCode})`);
+console.log(android ? `Wrote ${out} for ${tag} / Android ${android.version} (${android.versionCode})` : `Wrote ${out} for ${tag} (windows-only)`);
