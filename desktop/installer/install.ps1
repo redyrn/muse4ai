@@ -27,7 +27,7 @@ param(
   [string]$ResultFile = '',
   [ValidateSet('', 'en', 'vi', 'zh', 'ja')]
   [string]$Lang = '',
-  [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'Programs\Muse4AI')
+  [string]$InstallRoot = ''
 )
 
 # Launched from PowerShell 7 (or an EXE started from it), Windows PowerShell inherits a module path without its
@@ -39,8 +39,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version 2.0
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+$defaultRoot = Join-Path $localAppData 'Programs\Muse4AI'
+if (-not $InstallRoot) { $InstallRoot = $defaultRoot }
 $InstallRoot = $InstallRoot.TrimEnd('\')
-$defaultRoot = Join-Path $env:LOCALAPPDATA 'Programs\Muse4AI'
 
 # Isolated lab (never set on a user's machine): data, shortcuts and the Apps entry point into MUSE4AI_DATA.
 $labData = if ($env:MUSE4AI_TEST -eq '1' -and $env:MUSE4AI_DATA) { $env:MUSE4AI_DATA.TrimEnd('\') } else { '' }
