@@ -121,13 +121,13 @@ begin
     if ExitCode <> 0 then
     begin
       Reason := '';
-      if LoadStringsFromFile(ResultFile, Lines) then
+      if FileExists(ResultFile) and LoadStringsFromFile(ResultFile, Lines) then
         for I := 0 to GetArrayLength(Lines) - 1 do
           if Trim(Lines[I]) <> '' then Reason := Reason + Trim(Lines[I]) + #13#10;
       if Reason <> '' then
         RaiseException(Reason + #13#10 + CustomMessage('DataKept'))
       else
-        RaiseException(CustomMessage('InstallFailed'));
+        RaiseException(CustomMessage('InstallFailed') + ' (exit ' + IntToStr(ExitCode) + ')');
     end;
   end;
 end;

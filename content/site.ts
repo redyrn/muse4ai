@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.17",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Installer fix: guard LoadStringsFromFile with FileExists in setup.iss and include PowerShell exit code in failure diagnostics without touching user data.",
+      "vi": "Sua trinh cai: kiem tra FileExists truoc LoadStringsFromFile trong setup.iss va kem ma thoat PowerShell khi loi.",
+      "zh": "安装程序修复：在 setup.iss 中先检查 FileExists 再调用 LoadStringsFromFile，并在失败时附带退出码。",
+      "ja": "インストーラー修正：setup.iss で FileExists 確認後に LoadStringsFromFile を呼び出し、失敗時に終了コードを表示。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.16",
   "date": "2026-12-20",
   "bytes": null,
