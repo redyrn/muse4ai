@@ -1,0 +1,24 @@
+﻿{
+  "schema_version": 1,
+  "telemetry_disabled": true,
+  "bind_policy": "loopback_only",
+  "artifacts": {
+    "windows_mcp": {
+      "package": "windows-mcp",
+      "version": "0.9.1",
+      "file": "windows_mcp-0.9.1-py3-none-any.whl",
+      "sha256": "2DECD3274276211490C52042EC59B2BD35DD3BC9B43416DFF304502DF92B4D29",
+      "bytes": 406222,
+      "requires_python": ">=3.14",
+      "runtime_deps_missing_in_staging": ["fastmcp>=3.0", "dxcam>=0.3.0", "pywin32>=311", "comtypes>=1.4.15", "posthog>=7.4.0"]
+    },
+    "supergateway": {
+      "package": "supergateway",
+      "version": "4.5.0",
+      "file": "supergateway-4.5.0.tgz",
+      "sha256": "3F9341D3E3652B3CFBE47123E7B54CC87BDF16D7A9889FC7EAC7C1E160DFF821",
+      "bytes": 412297,
+      "bin": "dist/index.js"
+    }
+  }
+}
