@@ -12,7 +12,13 @@ const stage = path.join(root, 'release', 'stage');
 for (const name of ['app.zip', 'install.ps1', 'uninstall.ps1', 'version.txt', 'SHA256SUMS.txt']) {
   if (!fs.existsSync(path.join(stage, name))) throw new Error(`Missing ${name}: run npm run package:win first`);
 }
-const iscc = process.env.INNO_SETUP_COMPILER || path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Inno Setup 6', 'ISCC.exe');
+const isccCandidates = [
+  process.env.INNO_SETUP_COMPILER,
+  path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Inno Setup 6', 'ISCC.exe'),
+  process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Inno Setup 6', 'ISCC.exe') : '',
+  'ISCC.exe',
+].filter(Boolean);
+const iscc = isccCandidates.find((p) => p === 'ISCC.exe' ? true : fs.existsSync(p)) || isccCandidates[0];
 const out = path.join(root, 'release');
 execFileSync(iscc, [`/DAppVersion=${version}`, `/DStageDir=${stage}`, `/DOutputPath=${out}`, path.join(root, 'installer', 'setup.iss')], { stdio: 'inherit' });
 const filename = `Muse4AI-${version}-Setup-win-x64.exe`;

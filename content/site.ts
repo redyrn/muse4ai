@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.19",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Installer fix: define helper T before trap in install.ps1 so setup.iss CurStepChanged never fails with CommandNotFoundException; add LOCALAPPDATA/PATH fallback for ISCC.exe in package-setup.mjs.",
+      "vi": "Sua trinh cai: dinh nghia ham T truoc trap trong install.ps1 va bo sung du phong ISCC.exe trong package-setup.mjs.",
+      "zh": "安装程序修复：在 install.ps1 中于 trap 之前定义 T，并在 package-setup.mjs 中增加 ISCC.exe 回退。",
+      "ja": "インストーラー修正：install.ps1 で trap より前に T を定義し、package-setup.mjs に ISCC.exe フォールバックを追加。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.18",
   "date": "2026-12-21",
   "bytes": null,

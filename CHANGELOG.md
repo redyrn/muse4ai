@@ -5,6 +5,10 @@ All notable changes to Muse4AI, newest first. Downloads and the Vietnamese notes
 
 <!-- Generated from content/site.ts (RELEASES) by `bun scripts/changelog.ts`. Edit the release notes there, not here. -->
 
+## 2.1.1-beta.19 — 2026-12-21
+
+- Installer fix: define helper T before trap in install.ps1 so setup.iss CurStepChanged never fails with CommandNotFoundException; add LOCALAPPDATA/PATH fallback for ISCC.exe in package-setup.mjs.
+
 ## 2.1.1-beta.18 — 2026-12-21
 
 - Installer fix: guard empty $env:LOCALAPPDATA in install.ps1 param/defaultRoot fallback so WindowsPowerShell never fails before trap/ResultFile.
