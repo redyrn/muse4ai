@@ -33,6 +33,21 @@ export const AUTHOR: Author = {
 /** Newest first. `url = null` keeps the download page in "private beta" mode. */
 export const RELEASES: Release[] = [
 {
+  "version": "2.1.1-beta.18",
+  "date": "2026-12-21",
+  "bytes": null,
+  "sha256": null,
+  "url": null,
+  "notes": [
+    {
+      "en": "Installer fix: guard empty $env:LOCALAPPDATA in install.ps1 param/defaultRoot fallback so WindowsPowerShell never fails before trap/ResultFile.",
+      "vi": "Sua trinh cai: du phong $env:LOCALAPPDATA rong trong install.ps1 de khong loi truoc khi ghi ResultFile.",
+      "zh": "安装程序修复：在 install.ps1 中为 $env:LOCALAPPDATA 添加回退，避免在写入 ResultFile 前报错。",
+      "ja": "インストーラー修正：install.ps1 の $env:LOCALAPPDATA 空値フォールバックを追加し、ResultFile 前の失敗を防止。"
+    }
+  ]
+},
+{
   "version": "2.1.1-beta.17",
   "date": "2026-12-21",
   "bytes": null,
