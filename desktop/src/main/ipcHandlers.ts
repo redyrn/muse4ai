@@ -17,6 +17,8 @@ import { installSkill, SkillInstallError, skillTargetInfo } from "./skillInstall
 import { UpdateError, type Updater } from "./updater";
 import { StaffIpc } from "./employee/ipc";
 import type { Staff } from "./employee/wire";
+import type { AutoApprovalService } from "./autoApproval";
+import type { GeminiMcpService } from "./geminiMcp";
 import type { GroupService } from "./groups";
 
 // Command dispatcher: schema-validated input → coordinator/services (AC-SEC-02). Unknown commands are rejected.
@@ -82,6 +84,10 @@ export class IpcDispatcher {
       staff?: Staff | null;
       /** Grup Chat Fase 1. */
       groups?: GroupService | null;
+      /** Item 1: Auto-approval per akun. */
+      autoApproval?: AutoApprovalService | null;
+      /** Item 4: MCP Gemini Plus bridge/adapter. */
+      geminiMcp?: GeminiMcpService | null;
     },
   ) {
     this.staffIpc = opts.staff ? new StaffIpc(opts.staff, sh) : null;
@@ -152,6 +158,19 @@ export class IpcDispatcher {
     const c = this.coord;
     const s = this.svc;
     const a = i as unknown as Record<string, unknown> & { id: string; jobId: string; assetId: string };
+    if (name.startsWith("geminiMcp.")) {
+      const m = this.opts.geminiMcp;
+      if (!m) throw new CommandError("MCP Gemini Plus belum siap", "unavailable");
+      switch (name) {
+        case "geminiMcp.status": return m.status();
+        case "geminiMcp.configure": return m.configure(a as never);
+        case "geminiMcp.healthCheck": return m.healthCheck();
+        case "geminiMcp.reconnect": return m.reconnect();
+        case "geminiMcp.sendTestMessage": return m.sendTestMessage(a as never);
+        case "geminiMcp.readOnlyCall": return m.readOnlyCall(String((a as { toolName?: unknown }).toolName ?? ""));
+        case "geminiMcp.cleanupTestMessages": return m.cleanupTestMessages(typeof (a as { groupId?: unknown }).groupId === "string" ? String((a as { groupId?: unknown }).groupId) : null);
+      }
+    }
     if (name.startsWith("group.")) {
       const g = this.opts.groups;
       if (!g) throw new CommandError("Grup belum siap", "unavailable");
@@ -333,6 +352,30 @@ export class IpcDispatcher {
         return c.removeAccount(a.id, !!a.force);
       case "account.setMediaWhenStaffed":
         return c.setMediaWhenStaffed(a.id, !!a.on);
+      case "account.getAutoApprove": {
+        if (!this.opts.autoApproval) throw new CommandError("Auto-approval belum siap", "unavailable");
+        return this.opts.autoApproval.status(a.id);
+      }
+      case "account.setAutoApprove": {
+        if (!this.opts.autoApproval) throw new CommandError("Auto-approval belum siap", "unavailable");
+        return this.opts.autoApproval.setEnabled(a.id, !!(a as { on?: unknown }).on, String((a as { actor?: unknown }).actor ?? "user"));
+      }
+      case "account.evaluateAutoApprove": {
+        if (!this.opts.autoApproval) throw new CommandError("Auto-approval belum siap", "unavailable");
+        const ev = a as { scope?: unknown; actor?: unknown; targetRef?: unknown; isTestDecision?: unknown };
+        return this.opts.autoApproval.evaluate({
+          accountId: a.id,
+          scope: String(ev.scope ?? ""),
+          actor: typeof ev.actor === "string" ? ev.actor : "system",
+          targetRef: typeof ev.targetRef === "string" ? ev.targetRef : null,
+          isTestDecision: ev.isTestDecision === true,
+        });
+      }
+      case "account.autoApprovalAudit": {
+        if (!this.opts.autoApproval) throw new CommandError("Auto-approval belum siap", "unavailable");
+        const q = a as { id?: unknown; limit?: unknown };
+        return this.opts.autoApproval.audit(typeof q.id === "string" && q.id ? q.id : null, typeof q.limit === "number" ? q.limit : 50);
+      }
       case "account.pause":
         return c.pauseAccount(a.id);
       case "account.resume":

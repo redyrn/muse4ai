@@ -1,5 +1,6 @@
 import { ArrowDown, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Send, Square, UserPlus, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import type { GeminiMcpState } from "@shared/geminiMcp";
 import { buildMemberInbox, filterMemberInbox, GROUP_TASK_LABEL, mentionAliases, parseGroupMentions, shortMemberName, type ChatGroup, type GroupBlocker, type GroupDetail, type GroupTask, type GroupTaskStatus, type GroupWorkItem, type GroupWorkStatus, type MemberInboxDirection } from "@shared/groups";
 import { SWARM_MODES, SWARM_SUBAGENT_LABEL, type SwarmMode } from "@shared/swarm";
 import type { StatusTone } from "@shared/accountMachine";
@@ -200,6 +201,12 @@ export function Groups() {
   const [resolutionEvidence, setResolutionEvidence] = useState<Record<string, string>>({});
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [artifactSending, setArtifactSending] = useState(false);
+  // Item 4: status & kontrol bridge MCP Gemini Plus (jujur, tanpa kredensial).
+  const [mcpState, setMcpState] = useState<GeminiMcpState | null>(null);
+  const [mcpUrlInput, setMcpUrlInput] = useState("");
+  const [mcpTestMsg, setMcpTestMsg] = useState("");
+  const [mcpFeedback, setMcpFeedback] = useState("");
+  const [mcpBusy, setMcpBusy] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -228,6 +235,14 @@ export function Groups() {
 
   const selectedId = r.name === "groups" ? r.id : undefined;
   const inspectorVisible = mode === "wide" ? inspectorOpen : inspectorDrawerOpen;
+
+  useEffect(() => {
+    let alive = true;
+    void call<GeminiMcpState>("geminiMcp.status", {}, { quiet: true })
+      .then((st) => { if (alive && st) { setMcpState(st); setMcpUrlInput(st.endpointUrl); } })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
 
   const loadList = useCallback(async () => {
     const list = await call<ChatGroup[]>("group.list", {}, { quiet: true }).catch(() => []);
@@ -1600,6 +1615,73 @@ export function Groups() {
               ))}
             </div>
           )}
+          <div className="mt-4 flex flex-col gap-2 border-t border-line pt-3" data-gemini-mcp-panel>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-semibold text-ink">MCP Gemini Plus (Bridge)</h4>
+              <Pill tone={mcpState?.status === "connected" ? "ok" : mcpState?.status === "error" || mcpState?.status === "unreachable" ? "danger" : "neutral"}>
+                {mcpState?.status === "connected" ? "Terhubung" : mcpState?.status === "degraded" ? "Perlu cek" : mcpState?.status === "unreachable" ? "Tidak terjangkau" : mcpState?.status === "error" ? "Error" : "Belum dikonfigurasi"}
+              </Pill>
+            </div>
+            <p className="text-xs leading-relaxed text-ink-2">
+              {mcpState?.statusDetail ?? "Gemini Plus web tidak menyediakan MCP server langsung tanpa bridge HTTP lokal. Tidak ada token/password yang disimpan di sini."}
+            </p>
+            <TextInput value={mcpUrlInput} onChange={(e) => setMcpUrlInput(e.target.value)} placeholder="http://127.0.0.1:port/mcp (opsional)" aria-label="URL endpoint bridge MCP Gemini Plus" />
+            <div className="flex flex-wrap gap-1.5">
+              <Button size="sm" disabled={mcpBusy} onClick={() => {
+                setMcpBusy(true);
+                setMcpFeedback("");
+                void call<GeminiMcpState>("geminiMcp.configure", { enabled: !!mcpUrlInput.trim(), endpointUrl: mcpUrlInput.trim() })
+                  .then(() => call<GeminiMcpState>("geminiMcp.healthCheck", {}))
+                  .then((st) => { setMcpState(st); setMcpFeedback(st.statusDetail); })
+                  .catch(() => undefined)
+                  .finally(() => setMcpBusy(false));
+              }}>Simpan &amp; Cek</Button>
+              <Button size="sm" disabled={mcpBusy} onClick={() => {
+                setMcpBusy(true);
+                void call<GeminiMcpState>("geminiMcp.reconnect", {})
+                  .then((st) => { setMcpState(st); setMcpFeedback(st.statusDetail); })
+                  .catch(() => undefined)
+                  .finally(() => setMcpBusy(false));
+              }}>Reconnect</Button>
+              <Button size="sm" disabled={mcpBusy} onClick={() => {
+                setMcpBusy(true);
+                void call<{ ok: boolean; result?: string; error?: string }>("geminiMcp.readOnlyCall", { toolName: "status" })
+                  .then((r) => setMcpFeedback(r.ok ? `Tool status OK: ${(r.result ?? "").slice(0, 120)}` : `Tool status gagal: ${r.error ?? "tidak terjangkau"}`))
+                  .catch(() => undefined)
+                  .finally(() => setMcpBusy(false));
+              }}>Cek tool read-only</Button>
+            </div>
+            {detail && (
+              <div className="mt-1 flex flex-col gap-1.5">
+                <TextInput value={mcpTestMsg} onChange={(e) => setMcpTestMsg(e.target.value)} placeholder="Pesan uji disposable (isTest=true)" aria-label="Pesan uji MCP Gemini Plus" />
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" disabled={mcpBusy || !mcpTestMsg.trim()} onClick={() => {
+                    setMcpBusy(true);
+                    void call<{ ok: boolean; error?: string; reply?: { body: string } }>("geminiMcp.sendTestMessage", { groupId: detail.group.id, text: mcpTestMsg.trim(), isTest: true })
+                      .then((r) => {
+                        setMcpFeedback(r.ok ? `Terkirim & dibalas: ${(r.reply?.body ?? "").slice(0, 120)}` : `Gagal kirim (tanpa mock): ${r.error ?? "tidak terjangkau"}`);
+                        if (r.ok) setMcpTestMsg("");
+                        return call<GeminiMcpState>("geminiMcp.status", {}, { quiet: true });
+                      })
+                      .then((st) => { if (st) setMcpState(st); })
+                      .catch(() => undefined)
+                      .finally(() => setMcpBusy(false));
+                  }}>Kirim uji</Button>
+                  {(mcpState?.testMessageCount ?? 0) > 0 && (
+                    <Button size="sm" disabled={mcpBusy} onClick={() => {
+                      setMcpBusy(true);
+                      void call<{ deleted: number }>("geminiMcp.cleanupTestMessages", { groupId: detail.group.id })
+                        .then((r) => { setMcpFeedback(`Dibersihkan ${r.deleted} pesan uji MCP.`); return call<GeminiMcpState>("geminiMcp.status", {}, { quiet: true }); })
+                        .then((st) => { if (st) setMcpState(st); })
+                        .catch(() => undefined)
+                        .finally(() => setMcpBusy(false));
+                    }}>Bersihkan pesan uji ({mcpState!.testMessageCount})</Button>
+                  )}
+                </div>
+              </div>
+            )}
+            {mcpFeedback && <p className="break-words text-xs text-ink-2">{mcpFeedback}</p>}
+          </div>
         </>
       ))}
 

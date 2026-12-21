@@ -96,6 +96,19 @@ export const COMMANDS = {
   "account.add": z.object({ alias: z.string().max(100), avatar: z.number().int().min(0).max(7), proxyId: z.string().max(100).nullable().optional(), mediaWhenStaffed: z.boolean().optional() }),
   /** AC-ROT-03 — “Vẫn dùng để tạo ảnh/video” on an account's card. */
   "account.setMediaWhenStaffed": z.object({ id, on: z.boolean() }),
+  /** Item 1 — persistent per-account operational auto-approval (default OFF). */
+  "account.getAutoApprove": z.object({ id }),
+  "account.setAutoApprove": z.object({ id, on: z.boolean(), actor: z.string().max(80).optional() }),
+  "account.evaluateAutoApprove": z.object({ id, scope: z.string().min(1).max(80), actor: z.string().max(80).optional(), targetRef: z.string().max(120).nullable().optional(), isTestDecision: z.boolean().optional() }),
+  "account.autoApprovalAudit": z.object({ id: z.string().max(100).nullable().optional(), limit: z.number().int().min(1).max(200).optional() }),
+  /** Item 4 — honest MCP Gemini Plus bridge/adapter for Grup Chat. */
+  "geminiMcp.status": z.object({}),
+  "geminiMcp.configure": z.object({ enabled: z.boolean().optional(), endpointUrl: z.string().max(500).optional(), participantName: z.string().max(60).optional() }),
+  "geminiMcp.healthCheck": z.object({}),
+  "geminiMcp.reconnect": z.object({}),
+  "geminiMcp.sendTestMessage": z.object({ groupId: id, text: z.string().min(1).max(4000), isTest: z.boolean() }),
+  "geminiMcp.readOnlyCall": z.object({ toolName: z.string().min(1).max(60) }),
+  "geminiMcp.cleanupTestMessages": z.object({ groupId: z.string().max(100).nullable().optional() }),
   "account.rename": z.object({ id, alias: z.string().max(100), avatar: z.number().int().min(0).max(7).optional() }),
   "account.remove": z.object({ id, force: z.boolean().optional() }),
   "account.pause": z.object({ id }),

@@ -553,13 +553,72 @@ export function AvatarPicker({ value, onChange }: { value: number; onChange: (n:
  * once the app has an employee (or the choice was already made), so a list of accounts without employees stays as
  * it was.
  */
+function AutoApprovalBlock({ account: a }: { account: Account }) {
+  const [enabled, setEnabled] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [showAudit, setShowAudit] = useState(false);
+  const [audit, setAudit] = useState<{ id: string; scope: string; decision: string; actor: string; reason: string; createdAt: number }[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    void call<{ enabled: boolean }>("account.getAutoApprove", { id: a.id }, { quiet: true })
+      .then((st) => { if (alive && st) setEnabled(Boolean(st.enabled)); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [a.id]);
+
+  const loadAudit = async () => {
+    const rows = await call<typeof audit>("account.autoApprovalAudit", { id: a.id, limit: 15 }, { quiet: true }).catch(() => []);
+    setAudit(Array.isArray(rows) ? rows : []);
+  };
+
+  const toggle = async (v: boolean) => {
+    setSaving(true);
+    const res = await call<{ enabled: boolean }>("account.setAutoApprove", { id: a.id, on: v, actor: "user" }).catch(() => null);
+    setSaving(false);
+    if (res) {
+      setEnabled(Boolean(res.enabled));
+      if (showAudit) void loadAudit();
+    }
+  };
+
+  return (
+    <div className="mt-2 flex flex-col gap-2 rounded-[12px] bg-ink/4 px-3 py-2.5 text-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-medium text-ink">Auto-approval operasional (per akun)</p>
+          <p className="text-xs leading-relaxed text-ink-2">
+            Default OFF. Hanya berlaku untuk akun {a.alias} pada scope operasional aman. Tidak pernah menyetujui secret, login, pembayaran, aksi destruktif, atau Keputusan asli.
+          </p>
+        </div>
+        <Switch label={`Auto-approval operasional ${a.alias}`} checked={enabled} disabled={saving} onChange={(v) => void toggle(v)} />
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="sm" onClick={() => { const next = !showAudit; setShowAudit(next); if (next) void loadAudit(); }}>
+          {showAudit ? "Tutup log audit" : "Lihat log audit"}
+        </Button>
+      </div>
+      {showAudit && (
+        <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto rounded-[10px] bg-surface p-2 text-xs text-ink-2">
+          {audit.length === 0 ? (
+            <li>Belum ada entri audit auto-approval untuk akun ini.</li>
+          ) : audit.map((r) => (
+            <li key={r.id} className="break-words border-b border-line pb-1 last:border-b-0 last:pb-0">
+              <span className="font-semibold text-ink">{r.decision}</span> · {r.scope} · oleh {r.actor} · {new Date(r.createdAt).toLocaleString("id-ID")} — {r.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function StaffBlock({ account: a }: { account: Account }) {
   const employees = useEmployees();
   const owner = employees.find((e) => e.accountId === a.id) ?? null;
   const [on, setOn] = useState(a.mediaWhenStaffed);
   const [saving, setSaving] = useState(false);
   useEffect(() => setOn(a.mediaWhenStaffed), [a.mediaWhenStaffed]);
-  if (!owner && employees.length === 0 && !a.mediaWhenStaffed) return null;
   const set = async (v: boolean) => {
     setOn(v);
     setSaving(true);
@@ -568,31 +627,36 @@ function StaffBlock({ account: a }: { account: Account }) {
     if (!ok) setOn(a.mediaWhenStaffed);
   };
   return (
-    <div className="flex flex-col gap-2 rounded-[12px] bg-ink/4 px-3 py-2.5 text-sm">
-      <div className="flex min-w-0 items-center gap-2">
-        <IdCard className="size-4 shrink-0 text-ink-2" aria-hidden />
-        <span className="shrink-0 text-ink-2">{tc("field", "Nhân viên")}</span>
-        {owner ? (
-          <button type="button" onClick={() => navigate(`/employees/${owner.id}`)} className="min-w-0 truncate rounded font-medium text-accent-ink hover:underline focus-visible:ring-2 focus-visible:ring-accent" aria-label={t("Mở trang nhân viên {name}", { name: owner.name })}>
-            {owner.name}
-          </button>
-        ) : (
-          <span className="text-ink">{t("Chưa gắn — tài khoản rời")}</span>
-        )}
-      </div>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-ink">{t("Vẫn dùng để tạo ảnh/video")}</p>
-          <p className="text-xs leading-relaxed text-ink-2">
-            {!owner
-              ? t("Tài khoản rời luôn nhận việc tạo ảnh/video. Lựa chọn này có tác dụng khi tài khoản được gắn cho một nhân viên.")
-              : on
-                ? t("Nhận việc tạo ảnh/video khi {name} không có việc đang chờ hay đang chạy.", { name: owner.name })
-                : t("Đang dành riêng cho {name}: không nhận việc tạo ảnh/video tự động.", { name: owner.name })}
-          </p>
+    <div>
+      {(owner || employees.length > 0 || a.mediaWhenStaffed) && (
+        <div className="flex flex-col gap-2 rounded-[12px] bg-ink/4 px-3 py-2.5 text-sm">
+          <div className="flex min-w-0 items-center gap-2">
+            <IdCard className="size-4 shrink-0 text-ink-2" aria-hidden />
+            <span className="shrink-0 text-ink-2">{tc("field", "Nhân viên")}</span>
+            {owner ? (
+              <button type="button" onClick={() => navigate(`/employees/${owner.id}`)} className="min-w-0 truncate rounded font-medium text-accent-ink hover:underline focus-visible:ring-2 focus-visible:ring-accent" aria-label={t("Mở trang nhân viên {name}", { name: owner.name })}>
+                {owner.name}
+              </button>
+            ) : (
+              <span className="text-ink">{t("Chưa gắn — tài khoản rời")}</span>
+            )}
+          </div>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-ink">{t("Vẫn dùng để tạo ảnh/video")}</p>
+              <p className="text-xs leading-relaxed text-ink-2">
+                {!owner
+                  ? t("Tài khoản rời luôn nhận việc tạo ảnh/video. Lựa chọn này có tác dụng khi tài khoản được gắn cho một nhân viên.")
+                  : on
+                    ? t("Nhận việc tạo ảnh/video khi {name} không có việc đang chờ hay đang chạy.", { name: owner.name })
+                    : t("Đang dành riêng cho {name}: không nhận việc tạo ảnh/video tự động.", { name: owner.name })}
+              </p>
+            </div>
+            <Switch label={t("Vẫn dùng {alias} để tạo ảnh/video", { alias: a.alias })} checked={on} disabled={saving} onChange={(v) => void set(v)} />
+          </div>
         </div>
-        <Switch label={t("Vẫn dùng {alias} để tạo ảnh/video", { alias: a.alias })} checked={on} disabled={saving} onChange={(v) => void set(v)} />
-      </div>
+      )}
+      <AutoApprovalBlock account={a} />
     </div>
   );
 }
