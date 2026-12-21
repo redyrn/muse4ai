@@ -91,8 +91,34 @@ class SupergatewayStdioClient:
             except Exception:
                 self.proc.kill()
     def list_tools(self) -> List[Dict[str, Any]]:
-        out = [{"name": t, "tier": "A", "backend": "windows-mcp@0.9.1+supergateway@4.5.0"} for t in sorted(TIER_A_TOOLS)]
-        out += [{"name": t, "tier": "B", "requires_approval": True, "backend": "windows-mcp@0.9.1+supergateway@4.5.0"} for t in sorted(TIER_B_TOOLS)]
+        allowed = sorted(TIER_A_TOOLS | TIER_B_TOOLS)
+        out = []
+        if not self.dry_run and self.proc and self.proc.poll() is None:
+            base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
+            hdrs = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+            try:
+                req1 = urllib.request.Request(base + "/mcp", data=json.dumps({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"muse4ai-bridge","version":"0.1"}}}).encode("utf-8"), headers=hdrs, method="POST")
+                with urllib.request.urlopen(req1, timeout=8.0) as r1:
+                    sid = r1.headers.get("Mcp-Session-Id") or r1.headers.get("mcp-session-id") or ""
+                    r1.read()
+                extra = dict(hdrs, **{"MCP-Protocol-Version": "2024-11-05"})
+                if sid: extra["Mcp-Session-Id"] = sid
+                req2 = urllib.request.Request(base + "/mcp", data=json.dumps({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}).encode("utf-8"), headers=extra, method="POST")
+                with urllib.request.urlopen(req2, timeout=8.0) as r2:
+                    r2.read()
+                req3 = urllib.request.Request(base + "/mcp", data=json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}).encode("utf-8"), headers=extra, method="POST")
+                with urllib.request.urlopen(req3, timeout=12.0) as r3:
+                    body = r3.read().decode("utf-8", errors="ignore")
+                names = set(re.findall(r'"name"\s*:\s*"([A-Za-z0-9_]+)"', body))
+                allowed = sorted((names & (TIER_A_TOOLS | TIER_B_TOOLS)) or (TIER_A_TOOLS | TIER_B_TOOLS))
+            except Exception:
+                allowed = sorted(TIER_A_TOOLS | TIER_B_TOOLS)
+        for t in allowed:
+            tier = "A" if t in TIER_A_TOOLS else "B"
+            entry = {"name": t, "tier": tier, "backend": "windows-mcp@0.9.1+supergateway@4.5.0"}
+            if tier == "B":
+                entry["requires_approval"] = True
+            out.append(entry)
         return out
     def invoke(self, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
         base = "http" + "://" + f"{LOOPBACK_IP}:{self.port}"
@@ -365,3 +391,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
